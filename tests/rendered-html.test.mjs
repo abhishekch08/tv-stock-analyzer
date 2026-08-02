@@ -23,15 +23,20 @@ test("server-renders the stock analyzer", async () => {
   assert.match(html, /Validate against NSE/);
   assert.match(html, /Rank top 5/);
   assert.match(html, /EMA 5, 10, 20, 50, 100, 150 and 200/);
+  assert.match(html, /State-aware scoring/);
+  assert.match(html, /T0 \/ T1 quality/);
+  assert.match(html, /Toggle light or dark mode/);
   assert.match(html, /No software can promise zero mistakes/);
   assert.doesNotMatch(html, /react-loading-skeleton|Starter Project|codex-preview/);
 });
 
 test("keeps OCR private and the analysis fail-closed", async () => {
-  const [component, analysis, validateRoute] = await Promise.all([
+  const [component, analysis, validateRoute, layout, styles] = await Promise.all([
     readFile(new URL("../app/components/StockAnalyzer.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/lib/analysis.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/validate/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
   ]);
   assert.match(component, /createWorker/);
   assert.match(component, /Images are processed in your browser/);
@@ -39,8 +44,15 @@ test("keeps OCR private and the analysis fail-closed", async () => {
   assert.match(analysis, /at least 220 are required/);
   assert.match(analysis, /identity mismatch/);
   assert.match(analysis, /Daily candle is incomplete|daily candle is incomplete/i);
+  assert.match(analysis, /detectLatestT0/);
+  assert.match(analysis, /Hard rejection/);
+  assert.match(analysis, /ema_squeeze/);
+  assert.match(analysis, /Accumulation is a price\/volume proxy/);
   assert.match(validateRoute, /Official NSE equity master/);
   assert.match(validateRoute, /nse-equities\.csv\?raw/);
   assert.match(validateRoute, /correctionSuggestions/);
   assert.match(validateRoute, /Yahoo Finance identity fallback/);
+  assert.match(layout, /signaldesk-theme/);
+  assert.match(styles, /html\[data-theme="dark"\]/);
+  assert.match(styles, /body \{ font-size: 16px/);
 });

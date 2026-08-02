@@ -6,6 +6,8 @@ const archivo = Archivo({ variable: "--font-sans", subsets: ["latin"] });
 const fraunces = Fraunces({ variable: "--font-display", subsets: ["latin"], style: ["normal", "italic"] });
 const mono = DM_Mono({ variable: "--font-mono", subsets: ["latin"], weight: ["400", "500"] });
 
+const themeScript = `(function(){try{var saved=localStorage.getItem('signaldesk-theme');var theme=saved==='dark'||saved==='light'?saved:(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=theme;}catch(e){document.documentElement.dataset.theme='light';}})();`;
+
 export const metadata: Metadata = {
   title: "SignalDesk — TradingView Watchlist Analyzer",
   description: "Verify a TradingView watchlist and rank NSE technical setups across 15-minute, daily and weekly structure.",
@@ -18,5 +20,5 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="en"><body className={`${archivo.variable} ${fraunces.variable} ${mono.variable}`}>{children}</body></html>;
+  return <html lang="en" suppressHydrationWarning><head><script dangerouslySetInnerHTML={{ __html: themeScript }} /></head><body className={`${archivo.variable} ${fraunces.variable} ${mono.variable}`}>{children}</body></html>;
 }

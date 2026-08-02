@@ -69,6 +69,21 @@ function formatMetric(value: number | null, suffix = "") {
   return value === null ? "—" : `${value}${suffix}`;
 }
 
+function ThemeToggle() {
+  function toggleTheme() {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { window.localStorage.setItem("signaldesk-theme", next); } catch { /* device storage may be disabled */ }
+  }
+
+  return (
+    <button className="theme-toggle" type="button" onClick={toggleTheme} aria-label="Toggle light or dark mode">
+      <span aria-hidden="true">◐</span>
+      <b>Theme</b>
+    </button>
+  );
+}
+
 function ScoreDial({ score }: { score: number }) {
   const degrees = Math.max(0, Math.min(100, score)) * 3.6;
   return (
@@ -99,7 +114,11 @@ function ResultCard({ result, rank }: { result: CandidateResult; rank: number })
       <div className="result-head">
         <div className="rank">{String(rank).padStart(2, "0")}</div>
         <div className="ticker-title">
-          <div className="eyebrow-row"><span className={`grade grade-${result.grade.toLowerCase()}`}>Grade {result.grade}</span><span>{result.status}</span></div>
+          <div className="eyebrow-row">
+            <span className={`grade grade-${result.grade.toLowerCase()}`}>Grade {result.grade}</span>
+            <span className={`state-badge state-${result.state}`}>{result.stateLabel}</span>
+            <span>{result.status}</span>
+          </div>
           <h3>{result.symbol}</h3>
           <p>{result.name ?? "NSE listed equity"} · {result.setup}</p>
         </div>
@@ -107,18 +126,25 @@ function ResultCard({ result, rank }: { result: CandidateResult; rank: number })
         <ScoreDial score={result.score} />
       </div>
 
+      <div className="headline-scores">
+        <div><span>Setup quality</span><strong>{result.setupQuality}<small>/100</small></strong><p>Base, trend, relative strength, volume behavior and risk.</p></div>
+        <div><span>Trigger / confirmation</span><strong>{result.triggerScore ?? "—"}<small>{result.triggerScore === null ? " awaiting T0" : "/100"}</small></strong><p>{result.triggerScore === null ? "Pre-breakout setups do not receive trigger points." : `T0 ${result.trigger.t0Date ?? "—"}${result.trigger.t1Date ? ` · T1 ${result.trigger.t1Date}` : ""}.`}</p></div>
+        <div><span>Research-priority score</span><strong>{result.score}<small>/100</small></strong><p>Weighted subtotal {result.scoreBeforeCaps}/100{result.scoreCaps.length ? ` · ${result.scoreCaps.length} cap${result.scoreCaps.length === 1 ? "" : "s"} applied` : " · no score cap applied"}.</p></div>
+      </div>
+
       <div className="result-grid">
         <section className="score-panel">
-          <h4>Why it ranked here</h4>
-          <MetricBar label="Trend" value={result.scoreBreakdown.trend} max={30} />
-          <MetricBar label="Momentum" value={result.scoreBreakdown.momentum} max={25} />
-          <MetricBar label="Volume & flow" value={result.scoreBreakdown.volume} max={20} />
-          <MetricBar label="Location / R:R" value={result.scoreBreakdown.location} max={20} />
-          <MetricBar label="Liquidity" value={result.scoreBreakdown.liquidity} max={5} />
+          <h4>State-adjusted scoring</h4>
+          <MetricBar label="Base & pattern quality" value={result.scoreBreakdown.baseQuality} max={result.scoreMaximums.baseQuality} />
+          <MetricBar label="Trend & Nifty RS" value={result.scoreBreakdown.trendRelativeStrength} max={result.scoreMaximums.trendRelativeStrength} />
+          {result.scoreMaximums.t0Impulse > 0 && <MetricBar label="T0 impulse" value={result.scoreBreakdown.t0Impulse} max={result.scoreMaximums.t0Impulse} />}
+          {result.scoreMaximums.t1Hold > 0 && <MetricBar label="T1 hold / continuation" value={result.scoreBreakdown.t1Hold} max={result.scoreMaximums.t1Hold} />}
+          <MetricBar label="Volume behavior" value={result.scoreBreakdown.volumeBehavior} max={result.scoreMaximums.volumeBehavior} />
+          <MetricBar label="Execution, R:R & liquidity" value={result.scoreBreakdown.executionRisk} max={result.scoreMaximums.executionRisk} />
         </section>
 
         <section className="thesis-panel">
-          <h4>Evidence</h4>
+          <h4>Why it ranked here</h4>
           <ul className="reason-list">{result.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
         </section>
 
@@ -133,13 +159,34 @@ function ResultCard({ result, rank }: { result: CandidateResult; rank: number })
       </div>
 
       <details className="deep-dive">
-        <summary>Open full indicator audit</summary>
+        <summary>Open pattern, T0/T1 and indicator audit</summary>
+        <div className="audit-grid">
+          <section>
+            <h4>Pattern hierarchy</h4>
+            {result.patterns.length ? result.patterns.map((pattern) => <div className="pattern-row" key={pattern.code}><div><strong>{pattern.name}</strong>{pattern.primary && <span>PRIMARY · SCORED ONCE</span>}</div><b>{pattern.confidence}%</b><p>{pattern.evidence.join(" ")}</p></div>) : <p className="empty-audit">No named pattern cleared the deterministic confidence floor.</p>}
+          </section>
+          <section>
+            <h4>Trigger audit</h4>
+            <dl className="trigger-facts">
+              <div><dt>T0 / T1</dt><dd>{result.trigger.t0Date ?? "Not assigned"} / {result.trigger.t1Date ?? "—"}</dd></div>
+              <div><dt>Pivot + buffer</dt><dd>{formatInr(result.trigger.pivot ?? 0)} + {formatInr(result.trigger.breakoutBuffer ?? 0)}</dd></div>
+              <div><dt>T0 volume / range</dt><dd>{formatMetric(result.trigger.t0VolumeRatio, "x")} / {formatMetric(result.trigger.t0RangeAtr, " ATR")}</dd></div>
+              <div><dt>T0 CLV / strength</dt><dd>{formatMetric(result.trigger.t0CloseLocation)} / {formatMetric(result.trigger.t0StrengthPct, "%")}</dd></div>
+              <div><dt>T1 gap / retracement</dt><dd>{formatMetric(result.trigger.t1GapPct, "%")} / {formatMetric(result.trigger.t1RetracementPct, "%")}</dd></div>
+              <div><dt>T1 dry-up / range position</dt><dd>{formatMetric(result.trigger.t1VolumeDryUpRatio, "x")} / {formatMetric(result.trigger.t1CloseLocation, "%")}</dd></div>
+            </dl>
+            <ul className="audit-list">{result.trigger.audit.map((item) => <li key={item}>{item}</li>)}</ul>
+          </section>
+        </div>
         <div className="indicator-strip">
           <div><span>RSI · D / W / 15m</span><strong>{formatMetric(result.metrics.rsi14)} / {formatMetric(result.metrics.weeklyRsi14)} / {formatMetric(result.metrics.intradayRsi14)}</strong></div>
           <div><span>MACD hist · D / W / 15m</span><strong>{formatMetric(result.metrics.macdHistogram)} / {formatMetric(result.metrics.weeklyMacdHistogram)} / {formatMetric(result.metrics.intradayMacdHistogram)}</strong></div>
           <div><span>ADX / ATR</span><strong>{formatMetric(result.metrics.adx14)} / {formatMetric(result.metrics.atrPct, "%")}</strong></div>
           <div><span>Daily / session volume</span><strong>{formatMetric(result.metrics.volumeRatio20d, "x")} / {formatMetric(result.metrics.sessionVolumeRatio20d, "x")}</strong></div>
           <div><span>CMF / Nifty RS</span><strong>{formatMetric(result.metrics.cmf20)} / {formatMetric(result.metrics.relativeStrength20d, " pp")}</strong></div>
+          <div><span>EMA squeeze</span><strong>{formatMetric(result.metrics.emaSqueezeAtr, " ATR")} · P{formatMetric(result.metrics.emaSqueezePercentile)}</strong></div>
+          <div><span>Base / contraction</span><strong>{formatMetric(result.metrics.baseDepthPct, "%")} / {formatMetric(result.metrics.rangeContractionRatio, "x")}</strong></div>
+          <div><span>Accumulation proxy</span><strong>{result.metrics.accumulationDays20} up / {result.metrics.distributionDays20} down · {formatMetric(result.metrics.upDownVolumeRatio20d, "x")}</strong></div>
           <div><span>Avg turnover</span><strong>Rs {formatMetric(result.metrics.averageTurnoverCrore, " cr")}</strong></div>
         </div>
         <div className="ema-wrap">
@@ -148,6 +195,7 @@ function ResultCard({ result, rank }: { result: CandidateResult; rank: number })
             <tbody>{emaRows.map(([label, values]) => <tr key={label}><th>{label}</th>{EMA_PERIODS.map((period) => <td key={period}>{values[String(period)] ? formatInr(values[String(period)] as number) : "—"}</td>)}</tr>)}</tbody>
           </table>
         </div>
+        <div className="evidence-box"><strong>Data and interpretation limits</strong><ul>{result.evidence.map((item) => <li key={item}>{item}</li>)}</ul></div>
         <div className="risk-box"><strong>Risks to respect</strong><ul>{result.risks.map((risk) => <li key={risk}>{risk}</li>)}</ul></div>
         <p className="as-of">Prices are based on the latest completed bar: {new Date(result.asOf).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium" })}.</p>
       </details>
@@ -310,20 +358,21 @@ export function StockAnalyzer() {
         <a className="brand" href="#top" aria-label="SignalDesk home"><span className="brand-mark"><i /><i /><i /></span><span>SignalDesk</span></a>
         <div className="nav-status"><span className="live-dot" /> NSE technical screener</div>
         <a className="nav-link" href="#methodology">Methodology</a>
+        <ThemeToggle />
       </nav>
 
       <header className="hero" id="top">
         <div className="hero-copy">
           <span className="kicker">SCREEN · VERIFY · RANK</span>
           <h1>From watchlist screenshot to a <em>clean shortlist.</em></h1>
-          <p>Read 100–200 TradingView tickers, verify every symbol, then rank the five strongest technical setups across 15-minute, daily and weekly structure.</p>
-          <div className="hero-points"><span><b>01</b> No silent OCR guesses</span><span><b>02</b> Full EMA audit</span><span><b>03</b> Reasons + invalidation</span></div>
+          <p>Read 100–200 TradingView tickers, verify every symbol, then rank the five strongest setups using pattern, price, volume, T0/T1, risk and multi-timeframe evidence.</p>
+          <div className="hero-points"><span><b>01</b> No silent OCR guesses</span><span><b>02</b> State-aware scoring</span><span><b>03</b> Reasons + invalidation</span></div>
         </div>
         <div className="hero-card" aria-label="Scoring overview">
           <span className="mini-label">RESEARCH PIPELINE</span>
           <div className="pipeline-row"><b>Screenshot</b><span>→</span><b>NSE verify</b><span>→</span><b>Market data</b></div>
           <div className="pipeline-chart"><span style={{ height: "34%" }} /><span style={{ height: "48%" }} /><span style={{ height: "44%" }} /><span style={{ height: "70%" }} /><span style={{ height: "63%" }} /><span style={{ height: "88%" }} /></div>
-          <div className="pipeline-score"><div><strong>100</strong><span>max score</span></div><p>Trend 30 · Momentum 25<br />Volume 20 · Location 20 · Liquidity 5</p></div>
+          <div className="pipeline-score"><div><strong>3</strong><span>setup states</span></div><p>Pre-breakout · T0 breakout<br />T1 continuation / hold</p></div>
         </div>
       </header>
 
@@ -388,22 +437,22 @@ export function StockAnalyzer() {
       {(results.length > 0 || rejected.length > 0) && <section className="results-section" id="results">
         <div className="section-heading">
           <div><span className="kicker">RANKED RESEARCH QUEUE</span><h2>Five setups worth a closer look.</h2></div>
-          <p>{generatedAt ? `Generated ${new Date(generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST` : ""}<br />Only complete, identity-matched datasets can appear here.</p>
+          <p>{generatedAt ? `Generated ${new Date(generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST` : ""}<br />Only complete, identity-matched datasets that pass hard rejection gates can appear here.</p>
         </div>
         <div className="result-list">{results.map((result, index) => <ResultCard key={result.symbol} result={result} rank={index + 1} />)}</div>
         {rejected.length > 0 && <details className="rejection-log"><summary>{rejected.length} stocks excluded by reliability gates</summary><div>{rejected.map((item) => <p key={item.symbol}><strong>{item.symbol}</strong><span>{item.reason}</span></p>)}</div></details>}
       </section>}
 
       <section className="methodology" id="methodology">
-        <div className="section-heading"><div><span className="kicker">METHODOLOGY</span><h2>Built to show its work.</h2></div><p>Every ranked stock carries the same transparent scorecard. No news sentiment, paid signals or hidden model calls.</p></div>
+        <div className="section-heading"><div><span className="kicker">METHODOLOGY · V2</span><h2>Built to show its work.</h2></div><p>Weights change by setup state so an untriggered squeeze is not graded like a confirmed continuation. No hidden model calls.</p></div>
         <div className="method-grid">
-          <article><span>30</span><h3>Trend structure</h3><p>EMA 5, 10, 20, 50, 100, 150 and 200 across daily, weekly and 15-minute bars.</p></article>
-          <article><span>25</span><h3>Momentum</h3><p>RSI, MACD histogram, short-term confirmation and 20-session strength versus Nifty 50.</p></article>
-          <article><span>20</span><h3>Volume & flow</h3><p>Daily volume ratio, intraday session participation and Chaikin Money Flow.</p></article>
-          <article><span>20</span><h3>Price location</h3><p>Pivot-cluster support and resistance, ATR extension, trend strength and reward/risk.</p></article>
-          <article><span>05</span><h3>Liquidity</h3><p>20-session rupee turnover. Thin stocks are excluded before scoring.</p></article>
+          <article><span>01</span><h3>Base & patterns</h3><p>EMA squeeze percentile and duration, volatility contraction, mini coils, flags, N patterns, breakout-retests and high-tight shelves. Only the primary pattern scores.</p></article>
+          <article><span>02</span><h3>Trend & momentum</h3><p>EMA 5, 10, 20, 50, 100, 150 and 200 across daily, weekly and 15-minute bars, plus RSI, MACD and Nifty relative strength.</p></article>
+          <article><span>03</span><h3>T0 / T1 quality</h3><p>T0 needs a buffered pivot break, strong close, range expansion and volume. T1 scores gap, retracement, hold, dry-up, recovery and range position.</p></article>
+          <article><span>04</span><h3>Volume behavior</h3><p>Context-aware breakout expansion or pause dry-up, CMF, up/down volume and accumulation-versus-distribution pressure proxies.</p></article>
+          <article><span>05</span><h3>Execution & risk</h3><p>Support and resistance, ATR extension, reward/risk, liquidity and hard rejection rules. Weak evidence can cap a score even when other signals look strong.</p></article>
         </div>
-        <div className="reliability-card"><strong>Reliability contract</strong><p>OCR is only a draft. The app validates identity, requires your confirmation, checks freshness and history depth, compares snapshot price to the last completed bar, and rejects questionable data. No software can promise zero mistakes; this system is designed to surface uncertainty rather than hide it.</p></div>
+        <div className="reliability-card"><strong>Reliability contract</strong><p>OCR is only a draft. The app validates identity, requires your confirmation, checks freshness and history depth, compares snapshot price to the last completed bar, and rejects questionable data. T0 is assigned only to a completed breakout bar; T1 means the next trading bar in the dataset. Accumulation is a price/volume proxy, not proof of institutional buying. No software can promise zero mistakes.</p></div>
       </section>
 
       <footer><div className="brand"><span className="brand-mark"><i /><i /><i /></span><span>SignalDesk</span></div><p>Technical research only. Not investment advice. Confirm corporate actions, news, liquidity and personal risk before trading.</p><a href="#top">Back to top ↑</a></footer>

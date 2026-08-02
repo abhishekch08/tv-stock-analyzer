@@ -105,7 +105,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       candidates,
       rejected,
-      methodologyVersion: "1.0.0",
+      methodologyVersion: "2.0.0",
       generatedAt: new Date().toISOString(),
       source: "Yahoo Finance chart history; NSE symbols only",
     }, {
