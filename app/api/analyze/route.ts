@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import {
   analyzeCandidate,
   barsFromYahoo,
+  type Bar,
   type CandidateResult,
   type RejectedCandidate,
   type Strategy,
@@ -76,10 +77,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "No valid NSE symbols were supplied." }, { status: 400 });
     }
 
-    const benchmarkSeries = await fetchSeries("^NSEI", "5y", "1d");
-    const benchmarkDaily = barsFromYahoo(benchmarkSeries);
-    if (benchmarkDaily.length < 220) {
-      return NextResponse.json({ error: "Nifty 50 benchmark history is incomplete. Analysis was stopped." }, { status: 503 });
+    let benchmarkDaily: Bar[] = [];
+    if (strategy === "positional") {
+      const benchmarkSeries = await fetchSeries("^NSEI", "5y", "1d");
+      benchmarkDaily = barsFromYahoo(benchmarkSeries);
+      if (benchmarkDaily.length < 220) {
+        return NextResponse.json({ error: "Nifty 50 benchmark history is incomplete. Analysis was stopped." }, { status: 503 });
+      }
     }
 
     const outcomes = await mapWithLimit(symbols, 4, async (symbol) => {
@@ -105,7 +109,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       candidates,
       rejected,
-      methodologyVersion: "2.0.0",
+      methodologyVersion: "3.0.0",
       generatedAt: new Date().toISOString(),
       source: "Yahoo Finance chart history; NSE symbols only",
     }, {

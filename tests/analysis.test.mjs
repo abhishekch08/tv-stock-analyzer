@@ -64,7 +64,7 @@ test("complete data produces a bounded, auditable candidate", () => {
   const result = analyzeCandidate({
     symbol: "TESTCO", dailySeries: seriesFromBars("TESTCO", daily),
     intradaySeries: seriesFromBars("TESTCO", intraday), benchmarkDaily: benchmark,
-    strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000),
+    strategy: "positional", now: new Date((daily.at(-1).time + 86_400) * 1000),
   });
   assert.ok("score" in result);
   assert.ok(result.score >= 0 && result.score <= 100);
@@ -81,13 +81,25 @@ test("tight EMA compression is identified as a pre-breakout setup without invent
   const result = analyzeCandidate({
     symbol: "SQUEEZE", dailySeries: seriesFromBars("SQUEEZE", daily),
     intradaySeries: seriesFromBars("SQUEEZE", intraday), benchmarkDaily: makeDaily(320),
-    strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000),
+    strategy: "positional", now: new Date((daily.at(-1).time + 86_400) * 1000),
   });
   assert.ok("score" in result);
   assert.equal(result.state, "pre_breakout");
   assert.equal(result.trigger.t0Date, null);
   assert.ok(result.metrics.emaSqueezeAtr < 0.8);
   assert.ok(result.patterns.some((pattern) => pattern.code === "ema_squeeze"));
+});
+
+test("tomorrow mode rejects pre-breakout charts instead of forcing a pick", () => {
+  const daily = makeCompressedDaily(320);
+  const intraday = makeIntraday(420, daily.at(-2).time);
+  const result = analyzeCandidate({
+    symbol: "NOTREADY", dailySeries: seriesFromBars("NOTREADY", daily),
+    intradaySeries: seriesFromBars("NOTREADY", intraday), benchmarkDaily: [],
+    strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000),
+  });
+  assert.ok("reason" in result);
+  assert.match(result.reason, /latest completed daily bar is not a qualifying T0/i);
 });
 
 test("the latest qualifying completed breakout bar is assigned as T0", () => {
@@ -102,7 +114,33 @@ test("the latest qualifying completed breakout bar is assigned as T0", () => {
   assert.equal(result.state, "t0_breakout");
   assert.equal(result.trigger.t0Date, new Date(daily.at(-1).time * 1000).toISOString().slice(0, 10));
   assert.equal(result.trigger.t1Date, null);
-  assert.ok(result.trigger.t0VolumeRatio >= 1.25);
+  assert.equal(result.model, "tomorrow_momentum");
+  assert.ok(result.score >= 72);
+  assert.deepEqual(result.scoreMaximums, {
+    baseQuality: 25,
+    trendRelativeStrength: 15,
+    t0Impulse: 30,
+    t1Hold: 0,
+    volumeBehavior: 20,
+    executionRisk: 10,
+  });
+  assert.equal(result.metrics.relativeStrength20d, null);
+  assert.ok(result.trigger.t0VolumeRatio >= 1.5);
+  assert.ok(result.metrics.volumeRatio50d >= 1.5);
+  assert.match(result.levels.noChaseAbove, /Do not chase/i);
+});
+
+test("tomorrow mode rejects a breakout without institutional-grade volume", () => {
+  const daily = addBreakoutAndContinuation(makeDaily(319), "t0");
+  daily.at(-1).volume = 4_200_000;
+  const intraday = makeIntraday(420, daily.at(-2).time);
+  const result = analyzeCandidate({
+    symbol: "THINVOL", dailySeries: seriesFromBars("THINVOL", daily),
+    intradaySeries: seriesFromBars("THINVOL", intraday), benchmarkDaily: [],
+    strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000),
+  });
+  assert.ok("reason" in result);
+  assert.match(result.reason, /minimum is 1\.50x/i);
 });
 
 test("the next trading bar is T1 and its continuation audit is scored", () => {
@@ -111,7 +149,7 @@ test("the next trading bar is T1 and its continuation audit is scored", () => {
   const result = analyzeCandidate({
     symbol: "CONTINUE", dailySeries: seriesFromBars("CONTINUE", daily),
     intradaySeries: seriesFromBars("CONTINUE", intraday), benchmarkDaily: makeDaily(320),
-    strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000),
+    strategy: "positional", now: new Date((daily.at(-1).time + 86_400) * 1000),
   });
   assert.ok("score" in result);
   assert.equal(result.state, "t1_continuation");
@@ -126,7 +164,7 @@ test("T1 below the T0 low is hard-rejected before scoring", () => {
   const result = analyzeCandidate({
     symbol: "FAILT1", dailySeries: seriesFromBars("FAILT1", daily),
     intradaySeries: seriesFromBars("FAILT1", intraday), benchmarkDaily: makeDaily(320),
-    strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000),
+    strategy: "positional", now: new Date((daily.at(-1).time + 86_400) * 1000),
   });
   assert.ok("reason" in result);
   assert.match(result.reason, /hard rejection.*below T0 low/i);

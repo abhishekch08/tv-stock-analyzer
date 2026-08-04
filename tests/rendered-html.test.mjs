@@ -21,19 +21,21 @@ test("server-renders the stock analyzer", async () => {
   assert.match(html, /<title>SignalDesk/);
   assert.match(html, /From watchlist screenshot to a/);
   assert.match(html, /Validate against NSE/);
-  assert.match(html, /Rank top 5/);
+  assert.match(html, /Find 0–3 tomorrow candidates/);
   assert.match(html, /EMA 5, 10, 20, 50, 100, 150 and 200/);
-  assert.match(html, /State-aware scoring/);
-  assert.match(html, /T0 \/ T1 quality/);
+  assert.match(html, /Pure technical T0 model/);
+  assert.match(html, /T0 breakout quality/);
+  assert.match(html, /No forced shortlist/);
   assert.match(html, /Toggle light or dark mode/);
-  assert.match(html, /No software can promise zero mistakes/);
+  assert.match(html, /No technical model can guarantee/);
   assert.doesNotMatch(html, /react-loading-skeleton|Starter Project|codex-preview/);
 });
 
 test("keeps OCR private and the analysis fail-closed", async () => {
-  const [component, analysis, validateRoute, layout, styles] = await Promise.all([
+  const [component, analysis, analyzeRoute, validateRoute, layout, styles] = await Promise.all([
     readFile(new URL("../app/components/StockAnalyzer.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/lib/analysis.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/analyze/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/validate/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
@@ -46,8 +48,13 @@ test("keeps OCR private and the analysis fail-closed", async () => {
   assert.match(analysis, /Daily candle is incomplete|daily candle is incomplete/i);
   assert.match(analysis, /detectLatestT0/);
   assert.match(analysis, /Hard rejection/);
+  assert.match(analysis, /Tomorrow-momentum exclusion/);
+  assert.match(analysis, /volumeRatio50d/);
   assert.match(analysis, /ema_squeeze/);
   assert.match(analysis, /Accumulation is a price\/volume proxy/);
+  assert.match(component, /No-chase rule/);
+  assert.match(analyzeRoute, /strategy === "positional"/);
+  assert.match(analyzeRoute, /methodologyVersion: "3\.0\.0"/);
   assert.match(validateRoute, /Official NSE equity master/);
   assert.match(validateRoute, /nse-equities\.csv\?raw/);
   assert.match(validateRoute, /correctionSuggestions/);

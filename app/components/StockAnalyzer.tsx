@@ -127,16 +127,16 @@ function ResultCard({ result, rank }: { result: CandidateResult; rank: number })
       </div>
 
       <div className="headline-scores">
-        <div><span>Setup quality</span><strong>{result.setupQuality}<small>/100</small></strong><p>Base, trend, relative strength, volume behavior and risk.</p></div>
-        <div><span>Trigger / confirmation</span><strong>{result.triggerScore ?? "—"}<small>{result.triggerScore === null ? " awaiting T0" : "/100"}</small></strong><p>{result.triggerScore === null ? "Pre-breakout setups do not receive trigger points." : `T0 ${result.trigger.t0Date ?? "—"}${result.trigger.t1Date ? ` · T1 ${result.trigger.t1Date}` : ""}.`}</p></div>
-        <div><span>Research-priority score</span><strong>{result.score}<small>/100</small></strong><p>Weighted subtotal {result.scoreBeforeCaps}/100{result.scoreCaps.length ? ` · ${result.scoreCaps.length} cap${result.scoreCaps.length === 1 ? "" : "s"} applied` : " · no score cap applied"}.</p></div>
+        <div><span>Setup quality</span><strong>{result.setupQuality}<small>/100</small></strong><p>{result.model === "tomorrow_momentum" ? "Base contraction and EMA trend alignment only." : "Base, trend, relative strength, volume behavior and risk."}</p></div>
+        <div><span>{result.model === "tomorrow_momentum" ? "T0 trigger quality" : "Trigger / confirmation"}</span><strong>{result.triggerScore ?? "—"}<small>{result.triggerScore === null ? " awaiting T0" : "/100"}</small></strong><p>{result.triggerScore === null ? "Pre-breakout setups do not receive trigger points." : `T0 ${result.trigger.t0Date ?? "—"}${result.trigger.t1Date ? ` · T1 ${result.trigger.t1Date}` : ""}.`}</p></div>
+        <div><span>{result.model === "tomorrow_momentum" ? "Tomorrow momentum score" : "Research-priority score"}</span><strong>{result.score}<small>/100</small></strong><p>Weighted subtotal {result.scoreBeforeCaps}/100{result.scoreCaps.length ? ` · ${result.scoreCaps.length} cap${result.scoreCaps.length === 1 ? "" : "s"} applied` : " · no score cap applied"}.</p></div>
       </div>
 
       <div className="result-grid">
         <section className="score-panel">
           <h4>State-adjusted scoring</h4>
           <MetricBar label="Base & pattern quality" value={result.scoreBreakdown.baseQuality} max={result.scoreMaximums.baseQuality} />
-          <MetricBar label="Trend & Nifty RS" value={result.scoreBreakdown.trendRelativeStrength} max={result.scoreMaximums.trendRelativeStrength} />
+          <MetricBar label={result.model === "tomorrow_momentum" ? "EMA trend alignment" : "Trend & Nifty RS"} value={result.scoreBreakdown.trendRelativeStrength} max={result.scoreMaximums.trendRelativeStrength} />
           {result.scoreMaximums.t0Impulse > 0 && <MetricBar label="T0 impulse" value={result.scoreBreakdown.t0Impulse} max={result.scoreMaximums.t0Impulse} />}
           {result.scoreMaximums.t1Hold > 0 && <MetricBar label="T1 hold / continuation" value={result.scoreBreakdown.t1Hold} max={result.scoreMaximums.t1Hold} />}
           <MetricBar label="Volume behavior" value={result.scoreBreakdown.volumeBehavior} max={result.scoreMaximums.volumeBehavior} />
@@ -150,6 +150,7 @@ function ResultCard({ result, rank }: { result: CandidateResult; rank: number })
 
         <section className="trade-plan">
           <div><span>Entry gate</span><strong>{result.levels.entryGate}</strong></div>
+          <div><span>No-chase rule</span><strong>{result.levels.noChaseAbove}</strong></div>
           <div><span>Invalidation</span><strong>{result.levels.invalidation}</strong></div>
           <div className="level-row">
             <p><span>Support</span><strong>{result.levels.supports.map(formatInr).join(" · ")}</strong></p>
@@ -183,7 +184,7 @@ function ResultCard({ result, rank }: { result: CandidateResult; rank: number })
           <div><span>MACD hist · D / W / 15m</span><strong>{formatMetric(result.metrics.macdHistogram)} / {formatMetric(result.metrics.weeklyMacdHistogram)} / {formatMetric(result.metrics.intradayMacdHistogram)}</strong></div>
           <div><span>ADX / ATR</span><strong>{formatMetric(result.metrics.adx14)} / {formatMetric(result.metrics.atrPct, "%")}</strong></div>
           <div><span>Daily / session volume</span><strong>{formatMetric(result.metrics.volumeRatio20d, "x")} / {formatMetric(result.metrics.sessionVolumeRatio20d, "x")}</strong></div>
-          <div><span>CMF / Nifty RS</span><strong>{formatMetric(result.metrics.cmf20)} / {formatMetric(result.metrics.relativeStrength20d, " pp")}</strong></div>
+          <div><span>{result.model === "tomorrow_momentum" ? "CMF / 20d / 50d volume" : "CMF / Nifty RS"}</span><strong>{result.model === "tomorrow_momentum" ? `${formatMetric(result.metrics.cmf20)} / ${formatMetric(result.metrics.volumeRatio20d, "x")} / ${formatMetric(result.metrics.volumeRatio50d, "x")}` : `${formatMetric(result.metrics.cmf20)} / ${formatMetric(result.metrics.relativeStrength20d, " pp")}`}</strong></div>
           <div><span>EMA squeeze</span><strong>{formatMetric(result.metrics.emaSqueezeAtr, " ATR")} · P{formatMetric(result.metrics.emaSqueezePercentile)}</strong></div>
           <div><span>Base / contraction</span><strong>{formatMetric(result.metrics.baseDepthPct, "%")} / {formatMetric(result.metrics.rangeContractionRatio, "x")}</strong></div>
           <div><span>Accumulation proxy</span><strong>{result.metrics.accumulationDays20} up / {result.metrics.distributionDays20} down · {formatMetric(result.metrics.upDownVolumeRatio20d, "x")}</strong></div>
@@ -341,10 +342,12 @@ export function StockAnalyzer() {
 
     try {
       await Promise.all(Array.from({ length: Math.min(2, batches.length) }, () => worker()));
-      setResults(allCandidates.sort((a, b) => b.score - a.score).slice(0, 5));
+      setResults(allCandidates.sort((a, b) => b.score - a.score).slice(0, strategy === "swing" ? 3 : 5));
       setRejected(allRejected.sort((a, b) => a.symbol.localeCompare(b.symbol)));
       setGeneratedAt(firstGeneratedAt || new Date().toISOString());
-      if (!allCandidates.length) setError("Every stock failed a data-quality or liquidity gate. Review the rejection log below.");
+      if (!allCandidates.length) setError(strategy === "swing"
+        ? "No stock passed every strict T0 rule tonight. The model will not force a weak tomorrow candidate."
+        : "Every stock failed a data-quality or liquidity gate. Review the rejection log below.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Analysis stopped because a market-data batch failed.");
     } finally {
@@ -365,14 +368,14 @@ export function StockAnalyzer() {
         <div className="hero-copy">
           <span className="kicker">SCREEN · VERIFY · RANK</span>
           <h1>From watchlist screenshot to a <em>clean shortlist.</em></h1>
-          <p>Read 100–200 TradingView tickers, verify every symbol, then rank the five strongest setups using pattern, price, volume, T0/T1, risk and multi-timeframe evidence.</p>
-          <div className="hero-points"><span><b>01</b> No silent OCR guesses</span><span><b>02</b> State-aware scoring</span><span><b>03</b> Reasons + invalidation</span></div>
+          <p>Read 100–200 TradingView tickers, verify every symbol, then isolate up to three strict T0 breakouts using only price, volume and derived technical indicators.</p>
+          <div className="hero-points"><span><b>01</b> No silent OCR guesses</span><span><b>02</b> Pure technical T0 model</span><span><b>03</b> Entry + no-chase rules</span></div>
         </div>
         <div className="hero-card" aria-label="Scoring overview">
           <span className="mini-label">RESEARCH PIPELINE</span>
           <div className="pipeline-row"><b>Screenshot</b><span>→</span><b>NSE verify</b><span>→</span><b>Market data</b></div>
           <div className="pipeline-chart"><span style={{ height: "34%" }} /><span style={{ height: "48%" }} /><span style={{ height: "44%" }} /><span style={{ height: "70%" }} /><span style={{ height: "63%" }} /><span style={{ height: "88%" }} /></div>
-          <div className="pipeline-score"><div><strong>3</strong><span>setup states</span></div><p>Pre-breakout · T0 breakout<br />T1 continuation / hold</p></div>
+          <div className="pipeline-score"><div><strong>0–3</strong><span>tomorrow candidates</span></div><p>Latest-bar T0 only<br />No forced shortlist</p></div>
         </div>
       </header>
 
@@ -418,7 +421,7 @@ export function StockAnalyzer() {
           <section className="panel run-panel">
             <div className="panel-title"><span>03</span><div><h2>Set the lens</h2><p>Choose the intended holding period</p></div></div>
             <div className="strategy-switch">
-              <button className={strategy === "swing" ? "selected" : ""} onClick={() => setStrategy("swing")}><strong>Next-session swing</strong><span>2–10 trading days</span></button>
+              <button className={strategy === "swing" ? "selected" : ""} onClick={() => setStrategy("swing")}><strong>Tomorrow momentum</strong><span>Strict T0 · next 1–2 sessions</span></button>
               <button className={strategy === "positional" ? "selected" : ""} onClick={() => setStrategy("positional")}><strong>Positional</strong><span>2–8 weeks</span></button>
             </div>
             <div className="gates">
@@ -426,7 +429,7 @@ export function StockAnalyzer() {
               <div><span className={confirmed ? "gate-ok" : ""}>{confirmed ? "✓" : "○"}</span> Human confirmation</div>
               <div><span>✓</span> Fail-closed data checks</div>
             </div>
-            <button className="button primary" onClick={analyze} disabled={!confirmed || !validated?.valid.length || stage !== "idle"}>{stage === "analyze" ? `Analyzing · ${progress}%` : `Rank top 5 from ${validated?.valid.length ?? 0} stocks`}</button>
+            <button className="button primary" onClick={analyze} disabled={!confirmed || !validated?.valid.length || stage !== "idle"}>{stage === "analyze" ? `Analyzing · ${progress}%` : strategy === "swing" ? `Find 0–3 tomorrow candidates from ${validated?.valid.length ?? 0}` : `Rank top 5 from ${validated?.valid.length ?? 0} stocks`}</button>
             <p className="run-note">Scores are a research-priority screen, not a buy recommendation.</p>
           </section>
         </div>
@@ -436,23 +439,23 @@ export function StockAnalyzer() {
 
       {(results.length > 0 || rejected.length > 0) && <section className="results-section" id="results">
         <div className="section-heading">
-          <div><span className="kicker">RANKED RESEARCH QUEUE</span><h2>Five setups worth a closer look.</h2></div>
+          <div><span className="kicker">RANKED RESEARCH QUEUE</span><h2>{strategy === "swing" ? `${results.length} strict candidate${results.length === 1 ? "" : "s"} for tomorrow.` : "Five setups worth a closer look."}</h2></div>
           <p>{generatedAt ? `Generated ${new Date(generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST` : ""}<br />Only complete, identity-matched datasets that pass hard rejection gates can appear here.</p>
         </div>
         <div className="result-list">{results.map((result, index) => <ResultCard key={result.symbol} result={result} rank={index + 1} />)}</div>
-        {rejected.length > 0 && <details className="rejection-log"><summary>{rejected.length} stocks excluded by reliability gates</summary><div>{rejected.map((item) => <p key={item.symbol}><strong>{item.symbol}</strong><span>{item.reason}</span></p>)}</div></details>}
+        {rejected.length > 0 && <details className="rejection-log"><summary>{rejected.length} stocks excluded by technical or reliability gates</summary><div>{rejected.map((item) => <p key={item.symbol}><strong>{item.symbol}</strong><span>{item.reason}</span></p>)}</div></details>}
       </section>}
 
       <section className="methodology" id="methodology">
-        <div className="section-heading"><div><span className="kicker">METHODOLOGY · V2</span><h2>Built to show its work.</h2></div><p>Weights change by setup state so an untriggered squeeze is not graded like a confirmed continuation. No hidden model calls.</p></div>
+        <div className="section-heading"><div><span className="kicker">METHODOLOGY · V3</span><h2>Built to show its work.</h2></div><p>Tomorrow mode is price-and-volume only, admits the latest completed T0 bar, and returns nothing when no chart clears the qualification floor.</p></div>
         <div className="method-grid">
-          <article><span>01</span><h3>Base & patterns</h3><p>EMA squeeze percentile and duration, volatility contraction, mini coils, flags, N patterns, breakout-retests and high-tight shelves. Only the primary pattern scores.</p></article>
-          <article><span>02</span><h3>Trend & momentum</h3><p>EMA 5, 10, 20, 50, 100, 150 and 200 across daily, weekly and 15-minute bars, plus RSI, MACD and Nifty relative strength.</p></article>
-          <article><span>03</span><h3>T0 / T1 quality</h3><p>T0 needs a buffered pivot break, strong close, range expansion and volume. T1 scores gap, retracement, hold, dry-up, recovery and range position.</p></article>
-          <article><span>04</span><h3>Volume behavior</h3><p>Context-aware breakout expansion or pause dry-up, CMF, up/down volume and accumulation-versus-distribution pressure proxies.</p></article>
-          <article><span>05</span><h3>Execution & risk</h3><p>Support and resistance, ATR extension, reward/risk, liquidity and hard rejection rules. Weak evidence can cap a score even when other signals look strong.</p></article>
+          <article><span>25</span><h3>Base & compression</h3><p>EMA squeeze, VCP, mini coils, flags, N patterns, base depth and range contraction. Only the primary pattern adds points.</p></article>
+          <article><span>15</span><h3>EMA trend alignment</h3><p>Price and EMA 5, 10, 20, 50, 100, 150 and 200 structure across daily, weekly and 15-minute bars. No sector, Nifty or fundamental scoring.</p></article>
+          <article><span>30</span><h3>T0 breakout quality</h3><p>Buffered pivot clearance, closing position, candle body, upper wick, ATR expansion and gap quality on the latest completed daily bar.</p></article>
+          <article><span>20</span><h3>Volume confirmation</h3><p>T0 expansion versus 20- and 50-day baselines, CMF, up/down volume and accumulation-versus-distribution pressure proxies.</p></article>
+          <article><span>10</span><h3>Tomorrow entry quality</h3><p>Pivot extension, exhaustion risk, range quality, 15-minute price structure and an explicit no-chase ceiling.</p></article>
         </div>
-        <div className="reliability-card"><strong>Reliability contract</strong><p>OCR is only a draft. The app validates identity, requires your confirmation, checks freshness and history depth, compares snapshot price to the last completed bar, and rejects questionable data. T0 is assigned only to a completed breakout bar; T1 means the next trading bar in the dataset. Accumulation is a price/volume proxy, not proof of institutional buying. No software can promise zero mistakes.</p></div>
+        <div className="reliability-card"><strong>Reliability contract</strong><p>OCR is only a draft. The app validates identity, requires your confirmation, checks freshness and history depth, compares snapshot price to the last completed bar, and rejects questionable data. Tomorrow mode accepts only a qualifying latest-bar T0 and may return zero names. Accumulation is a price/volume proxy, not proof of institutional buying. No technical model can guarantee a next-day move.</p></div>
       </section>
 
       <footer><div className="brand"><span className="brand-mark"><i /><i /><i /></span><span>SignalDesk</span></div><p>Technical research only. Not investment advice. Confirm corporate actions, news, liquidity and personal risk before trading.</p><a href="#top">Back to top ↑</a></footer>

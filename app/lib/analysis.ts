@@ -54,12 +54,13 @@ type ScoreBreakdown = {
 export type CandidateResult = {
   symbol: string;
   name?: string;
+  model: "tomorrow_momentum" | "positional";
   score: number;
   scoreBeforeCaps: number;
   setupQuality: number;
   triggerScore: number | null;
   grade: "A" | "B" | "C";
-  status: "Advance to deeper work" | "Watchlist / needs trigger" | "Screen flag only";
+  status: "Tomorrow research candidate" | "Advance to deeper work" | "Watchlist / needs trigger" | "Screen flag only";
   setup: "Pre-breakout watchlist" | "T0 breakout confirmation" | "T1 continuation" | "Post-breakout hold";
   state: SetupState;
   stateLabel: string;
@@ -101,6 +102,7 @@ export type CandidateResult = {
     atr14: number | null;
     atrPct: number | null;
     volumeRatio20d: number | null;
+    volumeRatio50d: number | null;
     sessionVolumeRatio20d: number | null;
     cmf20: number | null;
     relativeStrength20d: number | null;
@@ -118,6 +120,7 @@ export type CandidateResult = {
     supports: number[];
     resistances: number[];
     entryGate: string;
+    noChaseAbove: string;
     invalidation: string;
     targets: number[];
   };
@@ -672,8 +675,10 @@ export function analyzeCandidate(input: {
   const intradayMacd = computeMacd(intradayCloses);
   const adx14 = computeAdx(daily);
   const cmf20 = computeCmf(daily);
-  const avgVolume20 = average(daily.slice(-20).map((bar) => bar.volume));
+  const avgVolume20 = average(daily.slice(-21, -1).map((bar) => bar.volume));
   const volumeRatio20d = avgVolume20 ? last.volume / avgVolume20 : null;
+  const avgVolume50 = average(daily.slice(-51, -1).map((bar) => bar.volume));
+  const volumeRatio50d = avgVolume50 ? last.volume / avgVolume50 : null;
   const sessionRatio = sessionVolumeRatio(intraday);
   const avgTurnover = average(daily.slice(-20).map((bar) => bar.close * bar.volume));
   const averageTurnoverCrore = avgTurnover ? avgTurnover / 10_000_000 : null;
@@ -684,12 +689,12 @@ export function analyzeCandidate(input: {
   const stock20 = percentChange(closes.at(-1) as number, closes.at(-21) as number);
   const benchmark20 = benchmarkCloses.length > 20
     ? percentChange(benchmarkCloses.at(-1) as number, benchmarkCloses.at(-21) as number)
-    : 0;
-  const relativeStrength20d = stock20 - benchmark20;
+    : stock20;
+  const relativeStrength20d = input.strategy === "positional" ? stock20 - benchmark20 : null;
   const benchmarkEma20 = computeEma(benchmarkCloses, 20).at(-1);
-  const benchmarkConstructive = benchmarkCloses.length > 0 && isNumber(benchmarkEma20)
+  const benchmarkConstructive = input.strategy === "positional" && benchmarkCloses.length > 0 && isNumber(benchmarkEma20)
     ? (benchmarkCloses.at(-1) as number) >= benchmarkEma20
-    : false;
+    : null;
 
   const t0 = detectLatestT0(daily, atrSeries);
   const barsSinceT0 = t0 ? lastIndex - t0.index : null;
@@ -704,6 +709,28 @@ export function analyzeCandidate(input: {
   const squeeze = emaSqueezeStats(daily, setupEndIndex, atrSeries);
   const patterns = detectPatterns(daily, setupEndIndex, atrSeries, squeeze);
   const primaryPattern = patterns.find((pattern) => pattern.primary);
+
+  if (input.strategy === "swing") {
+    if (state !== "t0_breakout" || !t0) {
+      return { symbol, reason: "Tomorrow-momentum exclusion: the latest completed daily bar is not a qualifying T0 breakout." };
+    }
+    const candleRange = Math.max(t0.bar.high - t0.bar.low, 0.01);
+    const bodyRatio = Math.abs(t0.bar.close - t0.bar.open) / candleRange;
+    const upperWickRatio = (t0.bar.high - Math.max(t0.bar.open, t0.bar.close)) / candleRange;
+    const closePosition = positionInRange(t0.bar);
+    const pivotExtensionAtr = (t0.bar.close - t0.pivot) / atr14;
+    const dailyAligned = isNumber(ema["5"]) && isNumber(ema["10"]) && isNumber(ema["20"]) && isNumber(ema["50"])
+      && ema["5"] > ema["10"] && ema["10"] > ema["20"] && t0.bar.close > ema["20"] && t0.bar.close > ema["50"];
+    const weeklyAligned = isNumber(weeklyEma["20"]) && weekly.at(-1)!.close > weeklyEma["20"];
+    if (!dailyAligned) return { symbol, reason: "Tomorrow-momentum exclusion: daily EMA 5/10/20 alignment or price-above-EMA20/50 test failed." };
+    if (!weeklyAligned) return { symbol, reason: "Tomorrow-momentum exclusion: weekly price is not above EMA20." };
+    if (closePosition < 75) return { symbol, reason: `Tomorrow-momentum exclusion: T0 closed at only ${round(closePosition, 0)}% of its range; minimum is 75%.` };
+    if (bodyRatio < 0.55) return { symbol, reason: `Tomorrow-momentum exclusion: T0 body is only ${round(bodyRatio * 100, 0)}% of its range; minimum is 55%.` };
+    if (upperWickRatio > 0.25) return { symbol, reason: `Tomorrow-momentum exclusion: T0 upper wick is ${round(upperWickRatio * 100, 0)}% of its range; maximum is 25%.` };
+    if (t0.volumeRatio < 1.5) return { symbol, reason: `Tomorrow-momentum exclusion: T0 volume is ${round(t0.volumeRatio, 2)}x; minimum is 1.50x.` };
+    if (t0.rangeAtr < 1.15) return { symbol, reason: `Tomorrow-momentum exclusion: T0 range is ${round(t0.rangeAtr, 2)} ATR; minimum is 1.15 ATR.` };
+    if (pivotExtensionAtr > 2.5) return { symbol, reason: `Tomorrow-momentum exclusion: T0 is already ${round(pivotExtensionAtr, 2)} ATR above its pivot.` };
+  }
 
   const t1 = t0 && t0.index + 1 <= lastIndex ? daily[t0.index + 1] : null;
   const currentHold = t0 && barsSinceT0 && barsSinceT0 >= 1 ? last : null;
@@ -751,21 +778,35 @@ export function analyzeCandidate(input: {
     + ((ema20Rising && ema50Rising) ? 5 : ema20Rising ? 3 : 0)) / 100) * 100;
 
   let trendRaw = 0;
-  if (isNumber(ema["20"]) && last.close > ema["20"]) trendRaw += 10;
-  if (isNumber(ema["50"]) && last.close > ema["50"]) trendRaw += 10;
-  if (isNumber(ema["100"]) && last.close > ema["100"]) trendRaw += 6;
-  if (isNumber(ema["200"]) && last.close > ema["200"]) trendRaw += 6;
-  if (isNumber(ema["5"]) && isNumber(ema["10"]) && isNumber(ema["20"]) && ema["5"] > ema["10"] && ema["10"] > ema["20"]) trendRaw += 12;
-  if (isNumber(ema["20"]) && isNumber(ema["50"]) && ema["20"] > ema["50"]) trendRaw += 8;
-  if (isNumber(weeklyEma["20"]) && weekly.at(-1)!.close > weeklyEma["20"]) trendRaw += 8;
-  if (isNumber(weeklyEma["20"]) && isNumber(weeklyEma["50"]) && weeklyEma["20"] > weeklyEma["50"]) trendRaw += 6;
-  trendRaw += clamp((relativeStrength20d + 1) / 9) * 12;
-  if (isNumber(rsi14) && rsi14 >= 50 && rsi14 <= 70) trendRaw += 6;
-  if (isNumber(macd.histogram) && macd.histogram > 0) trendRaw += 6;
-  if (benchmarkConstructive) trendRaw += 10;
+  if (input.strategy === "swing") {
+    if (isNumber(ema["20"]) && last.close > ema["20"]) trendRaw += 15;
+    if (isNumber(ema["50"]) && last.close > ema["50"]) trendRaw += 15;
+    if (isNumber(ema["200"]) && last.close > ema["200"]) trendRaw += 10;
+    if (isNumber(ema["5"]) && isNumber(ema["10"]) && isNumber(ema["20"]) && ema["5"] > ema["10"] && ema["10"] > ema["20"]) trendRaw += 25;
+    if (isNumber(ema["20"]) && isNumber(ema["50"]) && ema["20"] > ema["50"]) trendRaw += 15;
+    if (isNumber(weeklyEma["20"]) && weekly.at(-1)!.close > weeklyEma["20"]) trendRaw += 10;
+    if (isNumber(weeklyEma["20"]) && isNumber(weeklyEma["50"]) && weeklyEma["20"] > weeklyEma["50"]) trendRaw += 5;
+    if (isNumber(intradayEma["20"]) && intraday.at(-1)!.close > intradayEma["20"]) trendRaw += 5;
+  } else {
+    if (isNumber(ema["20"]) && last.close > ema["20"]) trendRaw += 10;
+    if (isNumber(ema["50"]) && last.close > ema["50"]) trendRaw += 10;
+    if (isNumber(ema["100"]) && last.close > ema["100"]) trendRaw += 6;
+    if (isNumber(ema["200"]) && last.close > ema["200"]) trendRaw += 6;
+    if (isNumber(ema["5"]) && isNumber(ema["10"]) && isNumber(ema["20"]) && ema["5"] > ema["10"] && ema["10"] > ema["20"]) trendRaw += 12;
+    if (isNumber(ema["20"]) && isNumber(ema["50"]) && ema["20"] > ema["50"]) trendRaw += 8;
+    if (isNumber(weeklyEma["20"]) && weekly.at(-1)!.close > weeklyEma["20"]) trendRaw += 8;
+    if (isNumber(weeklyEma["20"]) && isNumber(weeklyEma["50"]) && weeklyEma["20"] > weeklyEma["50"]) trendRaw += 6;
+    trendRaw += clamp(((relativeStrength20d ?? 0) + 1) / 9) * 12;
+    if (isNumber(rsi14) && rsi14 >= 50 && rsi14 <= 70) trendRaw += 6;
+    if (isNumber(macd.histogram) && macd.histogram > 0) trendRaw += 6;
+    if (benchmarkConstructive) trendRaw += 10;
+  }
   trendRaw = Math.min(100, trendRaw);
 
   const profile = volumeProfile(daily);
+  if (input.strategy === "swing" && profile.distributionDays >= 3) {
+    return { symbol, reason: `Tomorrow-momentum exclusion: ${profile.distributionDays} recent distribution-pressure days were detected.` };
+  }
   const flowBalance = clamp((profile.accumulationDays - profile.distributionDays + 3) / 7);
   const upDownQuality = isNumber(profile.upDownRatio) ? clamp((profile.upDownRatio - 0.65) / 1.35) : 0.4;
   const cmfQuality = isNumber(cmf20) ? clamp((cmf20 + 0.12) / 0.32) : 0.35;
@@ -775,8 +816,12 @@ export function analyzeCandidate(input: {
   if ((state === "t1_continuation" || state === "post_breakout_hold") && t0 && currentHold) {
     stateVolumeQuality = clamp((1.05 - (currentHold.volume / Math.max(t0.bar.volume, 1))) / 0.75);
   }
-  const volumeRaw = (cmfQuality * 25) + (flowBalance * 20) + (upDownQuality * 20)
-    + (stateVolumeQuality * 25) + (clamp(profile.accumulationDays / 4) * 10);
+  const volumeRaw = input.strategy === "swing" && t0
+    ? (clamp((t0.volumeRatio - 1.25) / 1.75) * 45)
+      + (clamp(((volumeRatio50d ?? 0) - 1.2) / 1.8) * 25)
+      + (flowBalance * 10) + (upDownQuality * 10) + (cmfQuality * 10)
+    : (cmfQuality * 25) + (flowBalance * 20) + (upDownQuality * 20)
+      + (stateVolumeQuality * 25) + (clamp(profile.accumulationDays / 4) * 10);
 
   let t0Raw = 0;
   if (t0) {
@@ -804,6 +849,10 @@ export function analyzeCandidate(input: {
   const extensionFromEma20 = isNumber(ema["20"]) ? (last.close - ema["20"]) / atr14 : 9;
   const setupPivot = t0?.pivot ?? baseHigh;
   const pivotDistancePct = Math.abs(percentChange(setupPivot, last.close));
+  const pivotExtensionAtr = t0 ? (t0.bar.close - t0.pivot) / atr14 : 9;
+  const t0CandleRange = t0 ? Math.max(t0.bar.high - t0.bar.low, 0.01) : 1;
+  const t0BodyRatio = t0 ? Math.abs(t0.bar.close - t0.bar.open) / t0CandleRange : 0;
+  const t0UpperWickRatio = t0 ? (t0.bar.high - Math.max(t0.bar.open, t0.bar.close)) / t0CandleRange : 1;
 
   let t1Raw = 0;
   if (t0 && t1) {
@@ -815,7 +864,7 @@ export function analyzeCandidate(input: {
     const trendRatioScore = isNumber(volumeRatio20d) && volumeRatio20d <= 0.9 ? 5 : isNumber(volumeRatio20d) && volumeRatio20d <= 1.1 ? 3 : 0;
     const positionScore = (t1CloseLocation as number) >= 60 ? 8 : (t1CloseLocation as number) >= 40 ? 4 : 0;
     const recoveryScore = (t1RecoveryPct as number) >= 0.5 ? 5 : (t1RecoveryPct as number) >= 0.2 ? 3 : 0;
-    const rsScore = relativeStrength20d >= 0 ? 7 : relativeStrength20d >= -0.5 ? 3 : 0;
+    const rsScore = (relativeStrength20d ?? 0) >= 0 ? 7 : (relativeStrength20d ?? 0) >= -0.5 ? 3 : 0;
     const highScore = (distanceFromT0HighPct as number) >= -4 ? 4 : (distanceFromT0HighPct as number) >= -6 ? 2 : 0;
     const rrScore = rewardRisk >= 2 ? 6 : rewardRisk >= 1.5 ? 4 : rewardRisk >= 1 ? 2 : 0;
     t1Raw = gapScore + retracementScore + openScore + lowScore + dryUpScore + trendRatioScore
@@ -830,10 +879,21 @@ export function analyzeCandidate(input: {
   const proximityQuality = state === "pre_breakout" ? clamp((5 - pivotDistancePct) / 5) : clamp((last.close - (t0?.pivot ?? last.close) + atr14) / (2 * atr14));
   const intradayQuality = ((isNumber(intradayRsi14) && intradayRsi14 >= 48 && intradayRsi14 <= 70) ? 0.5 : 0)
     + ((isNumber(intradayMacd.histogram) && intradayMacd.histogram > 0) ? 0.5 : 0);
-  const executionRaw = (rrQuality * 25) + (extensionQuality * 20) + (atrQuality * 15)
-    + (turnoverQuality * 15) + (proximityQuality * 15) + (intradayQuality * 10);
+  const tomorrowExtensionQuality = clamp((2.5 - pivotExtensionAtr) / 1.75);
+  const tomorrowBodyQuality = clamp((t0BodyRatio - 0.45) / 0.4);
+  const tomorrowWickQuality = clamp((0.3 - t0UpperWickRatio) / 0.25);
+  const tomorrowRangeQuality = t0 ? clamp(1 - (Math.abs(t0.rangeAtr - 2) / 1.8)) : 0;
+  const intradayPriceQuality = ((isNumber(intradayEma["20"]) && intraday.at(-1)!.close > intradayEma["20"]) ? 0.5 : 0)
+    + ((isNumber(intradayEma["50"]) && intraday.at(-1)!.close > intradayEma["50"]) ? 0.5 : 0);
+  const executionRaw = input.strategy === "swing"
+    ? (tomorrowExtensionQuality * 35) + (tomorrowBodyQuality * 20) + (tomorrowWickQuality * 20)
+      + (tomorrowRangeQuality * 15) + (intradayPriceQuality * 10)
+    : (rrQuality * 25) + (extensionQuality * 20) + (atrQuality * 15)
+      + (turnoverQuality * 15) + (proximityQuality * 15) + (intradayQuality * 10);
 
-  const maximums = stateMaximums(state);
+  const maximums = input.strategy === "swing"
+    ? { baseQuality: 25, trendRelativeStrength: 15, t0Impulse: 30, t1Hold: 0, volumeBehavior: 20, executionRisk: 10 }
+    : stateMaximums(state);
   const scoreBreakdown: ScoreBreakdown = {
     baseQuality: scorePart(baseRaw, maximums.baseQuality),
     trendRelativeStrength: scorePart(trendRaw, maximums.trendRelativeStrength),
@@ -846,18 +906,28 @@ export function analyzeCandidate(input: {
   const scoreCaps: string[] = [];
   let totalScore = scoreBeforeCaps;
   const applyCap = (cap: number, reason: string) => {
-    if (totalScore > cap) totalScore = cap;
-    scoreCaps.push(reason);
+    if (totalScore > cap) {
+      totalScore = cap;
+      scoreCaps.push(reason);
+    }
   };
-  if (t0 && t0.volumeRatio < 1.5) applyCap(69, `Score capped at 69: T0 volume was only ${round(t0.volumeRatio, 2)}x its 20-day baseline.`);
+  if (input.strategy === "positional" && t0 && t0.volumeRatio < 1.5) applyCap(69, `Score capped at 69: T0 volume was only ${round(t0.volumeRatio, 2)}x its 20-day baseline.`);
   if (profile.distributionDays >= 2) applyCap(74, `Score capped at 74: ${profile.distributionDays} recent distribution-pressure days were detected.`);
-  if (extensionFromEma20 > 2) applyCap(72, `Score capped at 72: price is ${round(extensionFromEma20, 1)} ATR above EMA20.`);
-  if (!primaryPattern && state === "pre_breakout") applyCap(64, "Score capped at 64: no qualifying base or continuation pattern was detected.");
-  if (rewardRisk < 1.2) applyCap(68, `Score capped at 68: first-resistance reward/risk is only ${round(rewardRisk, 1)}x.`);
+  if (input.strategy === "positional" && extensionFromEma20 > 2) applyCap(72, `Score capped at 72: price is ${round(extensionFromEma20, 1)} ATR above EMA20.`);
+  if (input.strategy === "positional" && !primaryPattern && state === "pre_breakout") applyCap(64, "Score capped at 64: no qualifying base or continuation pattern was detected.");
+  if (input.strategy === "positional" && rewardRisk < 1.2) applyCap(68, `Score capped at 68: first-resistance reward/risk is only ${round(rewardRisk, 1)}x.`);
   totalScore = Math.max(0, Math.min(100, totalScore));
 
-  const setupQuality = Math.round((baseRaw * 0.4) + (trendRaw * 0.35) + (volumeRaw * 0.15) + (executionRaw * 0.1));
-  const triggerScore = state === "pre_breakout" ? null : Math.round(state === "t0_breakout" ? t0Raw : (t0Raw * 0.55) + (t1Raw * 0.45));
+  if (input.strategy === "swing" && totalScore < 72) {
+    return { symbol, reason: `Tomorrow-momentum exclusion: technical score ${totalScore}/100 is below the 72-point qualification floor.` };
+  }
+
+  const setupQuality = input.strategy === "swing"
+    ? Math.round((baseRaw * 0.625) + (trendRaw * 0.375))
+    : Math.round((baseRaw * 0.4) + (trendRaw * 0.35) + (volumeRaw * 0.15) + (executionRaw * 0.1));
+  const triggerScore = input.strategy === "swing"
+    ? Math.round((t0Raw * 0.5) + (volumeRaw * 0.35) + (executionRaw * 0.15))
+    : state === "pre_breakout" ? null : Math.round(state === "t0_breakout" ? t0Raw : (t0Raw * 0.55) + (t1Raw * 0.45));
   const setup: CandidateResult["setup"] = state === "pre_breakout"
     ? "Pre-breakout watchlist"
     : state === "t0_breakout"
@@ -865,13 +935,17 @@ export function analyzeCandidate(input: {
       : state === "t1_continuation"
         ? "T1 continuation"
         : "Post-breakout hold";
-  const stateLabel = state === "pre_breakout" ? "PRE-BREAKOUT"
-    : state === "t0_breakout" ? "T0 - BREAKOUT DAY"
+  const stateLabel = input.strategy === "swing" ? "T0 - TOMORROW CANDIDATE"
+    : state === "pre_breakout" ? "PRE-BREAKOUT"
+      : state === "t0_breakout" ? "T0 - BREAKOUT DAY"
       : state === "t1_continuation" ? "T1 - NEXT TRADING BAR" : `T${barsSinceT0} - POST-BREAKOUT HOLD`;
 
   const confirmationVolume = round(avgVolume20 ?? last.volume, 0);
   const intradayTrigger = isNumber(intradayEma["20"]) ? intradayEma["20"] : last.close;
-  const entryGate = state === "pre_breakout"
+  const noChasePrice = last.close + (atr14 * 0.35);
+  const entryGate = input.strategy === "swing"
+    ? `Tomorrow only: require T0 high Rs ${round(t0!.bar.high)} to hold or be reclaimed on a completed 15-minute bar. Do not enter an uncontrolled gap.`
+    : state === "pre_breakout"
     ? `Wait for a completed daily close above Rs ${round(setupPivot + Math.max(atr14 * 0.25, setupPivot * 0.003))} with at least 1.3x 20-day volume.`
     : state === "t0_breakout"
       ? `T0 printed on ${isoDate(t0!.bar.time)}. Enter only if Rs ${round(t0!.pivot)} holds or a 15-minute close reclaims Rs ${round(intradayTrigger)}; avoid an extended open.`
@@ -879,31 +953,44 @@ export function analyzeCandidate(input: {
   const invalidationReference = t0 ? Math.min(t0.pivot, t0.bar.low) : nearestSupport;
   const invalidationLevel = Math.max(0, invalidationReference - (atr14 * (input.strategy === "positional" ? 0.6 : 0.35)));
 
-  const reasons = [
-    primaryPattern
-      ? `${primaryPattern.name} is the primary setup (${primaryPattern.confidence}% rule-based confidence); ${patterns.length - 1} secondary pattern descriptor${patterns.length === 2 ? "" : "s"} did not add duplicate points.`
-      : "No qualifying named pattern cleared the confidence threshold; the setup is scored from structure and risk only.",
-    `EMA 5/10/20/50 spread is ${round(squeeze.spreadAtr, 2)} ATR at the ${round(squeeze.percentile, 0)}th percentile; a squeeze is direction-neutral until price and volume confirm it.`,
-    state === "pre_breakout"
-      ? `No valid T0 was found in the latest six completed sessions. The trigger requires a buffered pivot breakout, CLV >= 0.50, range >= 1.05 ATR and volume >= 1.25x.`
-      : `T0 is ${isoDate(t0!.bar.time)}: ${round(t0!.strengthPct, 1)}% body strength, ${round(t0!.rangeAtr, 2)} ATR range, CLV ${round(t0!.clv, 2)} and ${round(t0!.volumeRatio, 2)}x volume.`,
-    explainEmaStack(last.close, ema),
-    `Twenty-session relative strength is ${relativeStrength20d >= 0 ? "+" : ""}${round(relativeStrength20d, 1)} percentage points versus Nifty 50; the benchmark is ${benchmarkConstructive ? "above" : "below"} its EMA20.`,
-    `Accumulation proxy: ${profile.accumulationDays} accumulation-pressure days versus ${profile.distributionDays} distribution-pressure days; up/down volume ratio is ${round(profile.upDownRatio ?? 0, 2)}x.`,
-    `Price is ${round(pivotDistancePct, 1)}% from the setup pivot with ${round(rewardRisk, 1)}x reward/risk to first mapped resistance.`,
-  ];
+  const reasons = input.strategy === "swing"
+    ? [
+      primaryPattern
+        ? `${primaryPattern.name} is the primary base (${primaryPattern.confidence}% rule-based confidence); secondary pattern labels add no duplicate points.`
+        : "The breakout passed without a named pattern bonus; base depth, contraction and squeeze still determine structure points.",
+      `Pre-breakout EMA 5/10/20/50 spread was ${round(squeeze.spreadAtr, 2)} ATR at the ${round(squeeze.percentile, 0)}th percentile, with ${squeeze.duration} compressed bars.`,
+      `T0 ${isoDate(t0!.bar.time)} closed at ${round(positionInRange(t0!.bar), 0)}% of its range with a ${round(t0BodyRatio * 100, 0)}% body and ${round(t0UpperWickRatio * 100, 0)}% upper wick.`,
+      `T0 range was ${round(t0!.rangeAtr, 2)} ATR and volume expanded ${round(t0!.volumeRatio, 2)}x versus 20 days and ${round(volumeRatio50d ?? 0, 2)}x versus 50 days.`,
+      explainEmaStack(last.close, ema),
+      `Price finished ${round(pivotExtensionAtr, 2)} ATR above the Rs ${round(t0!.pivot)} pivot; the no-chase ceiling limits next-session extension.`,
+      `Accumulation proxy: ${profile.accumulationDays} constructive high-volume days versus ${profile.distributionDays} distribution-pressure days; up/down volume ratio is ${round(profile.upDownRatio ?? 0, 2)}x.`,
+    ]
+    : [
+      primaryPattern
+        ? `${primaryPattern.name} is the primary setup (${primaryPattern.confidence}% rule-based confidence); ${patterns.length - 1} secondary pattern descriptor${patterns.length === 2 ? "" : "s"} did not add duplicate points.`
+        : "No qualifying named pattern cleared the confidence threshold; the setup is scored from structure and risk only.",
+      `EMA 5/10/20/50 spread is ${round(squeeze.spreadAtr, 2)} ATR at the ${round(squeeze.percentile, 0)}th percentile; a squeeze is direction-neutral until price and volume confirm it.`,
+      state === "pre_breakout"
+        ? `No valid T0 was found in the latest six completed sessions. The trigger requires a buffered pivot breakout, CLV >= 0.50, range >= 1.05 ATR and volume >= 1.25x.`
+        : `T0 is ${isoDate(t0!.bar.time)}: ${round(t0!.strengthPct, 1)}% body strength, ${round(t0!.rangeAtr, 2)} ATR range, CLV ${round(t0!.clv, 2)} and ${round(t0!.volumeRatio, 2)}x volume.`,
+      explainEmaStack(last.close, ema),
+      `Twenty-session relative strength is ${(relativeStrength20d ?? 0) >= 0 ? "+" : ""}${round(relativeStrength20d ?? 0, 1)} percentage points versus Nifty 50; the benchmark is ${benchmarkConstructive ? "above" : "below"} its EMA20.`,
+      `Accumulation proxy: ${profile.accumulationDays} accumulation-pressure days versus ${profile.distributionDays} distribution-pressure days; up/down volume ratio is ${round(profile.upDownRatio ?? 0, 2)}x.`,
+      `Price is ${round(pivotDistancePct, 1)}% from the setup pivot with ${round(rewardRisk, 1)}x reward/risk to first mapped resistance.`,
+    ];
   const risks: string[] = [...scoreCaps];
   if (!isNumber(volumeRatio20d) || (state !== "pre_breakout" && volumeRatio20d < 0.8)) risks.push("Latest daily participation is below its 20-day average; continuation is not yet volume-confirmed.");
   if (isNumber(cmf20) && cmf20 < 0) risks.push("Twenty-day Chaikin Money Flow is negative, indicating distribution pressure.");
   if (atrPct > 5) risks.push("Daily ATR exceeds 5% of price; gap and stop-out risk are elevated.");
   if (extensionFromEma20 > 1.5) risks.push("Price is extended more than 1.5 ATR above EMA20; chasing risk is elevated.");
-  if (!benchmarkConstructive) risks.push("Nifty 50 is below its daily EMA20, so broad-market confirmation is weak.");
+  if (input.strategy === "positional" && !benchmarkConstructive) risks.push("Nifty 50 is below its daily EMA20, so broad-market confirmation is weak.");
   if (!risks.length) risks.push("No technical risk flag crossed its threshold; company news, results, gaps and slippage remain outside this screen.");
 
   const grade: CandidateResult["grade"] = totalScore >= 78 ? "A" : totalScore >= 64 ? "B" : "C";
-  const status: CandidateResult["status"] = grade === "A"
-    ? "Advance to deeper work"
-    : grade === "B" ? "Watchlist / needs trigger" : "Screen flag only";
+  const status: CandidateResult["status"] = input.strategy === "swing"
+    ? "Tomorrow research candidate"
+    : grade === "A" ? "Advance to deeper work"
+      : grade === "B" ? "Watchlist / needs trigger" : "Screen flag only";
   const audit = state === "pre_breakout"
     ? ["T0 not assigned: the most recent six completed bars did not meet every breakout rule."]
     : [
@@ -917,6 +1004,7 @@ export function analyzeCandidate(input: {
   return {
     symbol,
     name: input.dailySeries.meta?.longName ?? input.dailySeries.meta?.shortName,
+    model: input.strategy === "swing" ? "tomorrow_momentum" : "positional",
     score: totalScore,
     scoreBeforeCaps,
     setupQuality,
@@ -964,9 +1052,10 @@ export function analyzeCandidate(input: {
       atr14: round(atr14),
       atrPct: round(atrPct, 1),
       volumeRatio20d: isNumber(volumeRatio20d) ? round(volumeRatio20d, 2) : null,
+      volumeRatio50d: isNumber(volumeRatio50d) ? round(volumeRatio50d, 2) : null,
       sessionVolumeRatio20d: isNumber(sessionRatio) ? round(sessionRatio, 2) : null,
       cmf20: isNumber(cmf20) ? round(cmf20, 2) : null,
-      relativeStrength20d: round(relativeStrength20d, 1),
+      relativeStrength20d: isNumber(relativeStrength20d) ? round(relativeStrength20d, 1) : null,
       averageTurnoverCrore: round(averageTurnoverCrore, 1),
       emaSqueezeAtr: round(squeeze.spreadAtr, 2),
       emaSqueezePercentile: round(squeeze.percentile, 0),
@@ -981,6 +1070,9 @@ export function analyzeCandidate(input: {
       supports: levels.supports.map((level) => round(level)),
       resistances: levels.resistances.map((level) => round(level)),
       entryGate,
+      noChaseAbove: input.strategy === "swing"
+        ? `Do not chase above Rs ${round(noChasePrice)}; wait for a controlled pullback if price opens beyond it.`
+        : "No fixed no-chase ceiling in positional mode; use the entry gate and invalidation.",
       invalidation: `Technical setup weakens below Rs ${round(invalidationLevel)} on a completed closing basis.`,
       targets: levels.resistances.slice(0, 2).map((level) => round(level)),
     },
@@ -989,7 +1081,7 @@ export function analyzeCandidate(input: {
     evidence: [
       "Yahoo Finance chart history: five-year daily bars",
       "Yahoo Finance chart history: 60-day / 15-minute bars",
-      "Nifty 50 benchmark: 20-session relative-strength and EMA20 regime comparison",
+      ...(input.strategy === "positional" ? ["Nifty 50 benchmark: 20-session relative-strength and EMA20 regime comparison"] : ["Tomorrow model uses only the stock's own price, volume and derived indicators"]),
       "Ticker identity, freshness, completed-candle, history-depth and liquidity gates checked before scoring",
       "Accumulation is a price/volume proxy; it does not identify institutions or beneficial owners",
       `Expected breakout-volume baseline: ${confirmationVolume.toLocaleString("en-IN")} shares`,
