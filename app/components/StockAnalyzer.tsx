@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import type { CandidateResult, RejectedCandidate, Strategy } from "../lib/analysis";
+import type { CandidateResult, FamilyEvaluation, RejectedCandidate, RuleCheck, RuleStatus, Strategy } from "../lib/analysis";
 
 type ValidationResponse = {
   valid: string[];
@@ -21,14 +21,12 @@ type AnalyzeResponse = {
 };
 
 type UploadedImage = { file: File; url: string };
-
+const EMA_PERIODS = [5, 10, 20, 50, 100, 150, 200];
 const STOP_WORDS = new Set([
   "SYMBOL", "CHANGE", "CHG", "PRICE", "VOLUME", "VOL", "WATCHLIST", "ALERT", "CLOSE",
   "OPEN", "HIGH", "LOW", "BUY", "SELL", "MARKET", "INDIA", "NIFTY", "SENSEX", "STOCKS",
   "NAME", "LAST", "CURRENCY", "INR", "TRADINGVIEW", "TECHNICALS", "OVERVIEW", "RATING",
 ]);
-
-const EMA_PERIODS = [5, 10, 20, 50, 100, 150, 200];
 
 function extractTickerCandidates(text: string) {
   const matches = text.toUpperCase().match(/[A-Z0-9][A-Z0-9&.-]{1,24}/g) ?? [];
@@ -65,7 +63,7 @@ function formatInr(value: number) {
   return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(value);
 }
 
-function formatMetric(value: number | null, suffix = "") {
+function metric(value: number | null, suffix = "") {
   return value === null ? "—" : `${value}${suffix}`;
 }
 
@@ -73,132 +71,104 @@ function ThemeToggle() {
   function toggleTheme() {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = next;
-    try { window.localStorage.setItem("signaldesk-theme", next); } catch { /* device storage may be disabled */ }
+    try { window.localStorage.setItem("signaldesk-theme", next); } catch { /* storage may be disabled */ }
   }
-
-  return (
-    <button className="theme-toggle" type="button" onClick={toggleTheme} aria-label="Toggle light or dark mode">
-      <span aria-hidden="true">◐</span>
-      <b>Theme</b>
-    </button>
-  );
+  return <button className="theme-toggle" type="button" onClick={toggleTheme} aria-label="Toggle light or dark mode"><span aria-hidden="true">◐</span><b>Theme</b></button>;
 }
 
-function ScoreDial({ score }: { score: number }) {
-  const degrees = Math.max(0, Math.min(100, score)) * 3.6;
+const STATUS_LABEL: Record<RuleStatus, string> = { pass: "PASS", fail: "FAIL", unknown: "UNKNOWN", not_applicable: "N/A" };
+
+function RuleRow({ rule }: { rule: RuleCheck }) {
   return (
-    <div className="score-dial" style={{ "--score-angle": `${degrees}deg` } as React.CSSProperties}>
-      <div><strong>{score}</strong><span>/100</span></div>
+    <div className={`rule-row rule-${rule.status}`}>
+      <span className="rule-state">{STATUS_LABEL[rule.status]}</span>
+      <div><strong>{rule.label}</strong><p>{rule.observed}</p></div>
+      <div><span>{rule.kind === "hard" ? "Required" : rule.kind === "trigger" ? "Trigger" : "Support"}</span><p>{rule.threshold}</p></div>
+      <small>{rule.source} · E{rule.evidenceLevel}</small>
     </div>
   );
 }
 
-function MetricBar({ label, value, max }: { label: string; value: number; max: number }) {
+function FamilyRow({ family, primary }: { family: FamilyEvaluation; primary?: boolean }) {
   return (
-    <div className="metric-bar">
-      <div><span>{label}</span><b>{value}/{max}</b></div>
-      <div className="metric-track"><span style={{ width: `${(value / max) * 100}%` }} /></div>
+    <div className={`family-row family-${family.status} ${primary ? "primary-family" : ""}`}>
+      <div><strong>{family.name}</strong><span>{family.horizon}</span></div>
+      <span className="family-status">{family.status.replace("_", " ")}</span>
+      <div className="family-score"><strong>{family.score}</strong><span>% rule match</span></div>
+      <div className="family-completeness"><strong>{family.completeness}%</strong><span>data complete</span></div>
     </div>
   );
 }
 
 function ResultCard({ result, rank }: { result: CandidateResult; rank: number }) {
-  const emaRows = [
-    ["Daily", result.metrics.ema],
-    ["Weekly", result.metrics.weeklyEma],
-    ["15 min", result.metrics.intradayEma],
-  ] as const;
+  const checksByPhase = (["structure", "confirmation", "execution", "context"] as const)
+    .map((phase) => ({ phase, checks: result.topFamily.checks.filter((item) => item.phase === phase) }))
+    .filter((group) => group.checks.length);
+  const emaRows = [["Daily", result.metrics.ema], ["Weekly", result.metrics.weeklyEma], ["15 min", result.metrics.intradayEma]] as const;
 
   return (
-    <article className="result-card">
-      <div className="result-head">
+    <article className="result-card bible-card">
+      <div className="result-head bible-head">
         <div className="rank">{String(rank).padStart(2, "0")}</div>
         <div className="ticker-title">
-          <div className="eyebrow-row">
-            <span className={`grade grade-${result.grade.toLowerCase()}`}>Grade {result.grade}</span>
-            <span className={`state-badge state-${result.state}`}>{result.stateLabel}</span>
-            <span>{result.status}</span>
-          </div>
+          <div className="eyebrow-row"><span className={`state-badge family-${result.topFamily.status}`}>{result.topFamily.status.replace("_", " ")}</span><span>{result.classification}</span></div>
           <h3>{result.symbol}</h3>
-          <p>{result.name ?? "NSE listed equity"} · {result.setup}</p>
+          <p>{result.name ?? "NSE listed equity"} · {result.topFamily.name}</p>
         </div>
         <div className="price-block"><strong>{formatInr(result.price)}</strong><span className={result.changePct >= 0 ? "positive" : "negative"}>{result.changePct >= 0 ? "+" : ""}{result.changePct}%</span></div>
-        <ScoreDial score={result.score} />
+        <div className="match-score"><strong>{result.readinessScore}</strong><span>% family match</span><small>not a return forecast</small></div>
       </div>
 
-      <div className="headline-scores">
-        <div><span>Setup quality</span><strong>{result.setupQuality}<small>/100</small></strong><p>{result.model === "tomorrow_momentum" ? "Base contraction and EMA trend alignment only." : "Base, trend, relative strength, volume behavior and risk."}</p></div>
-        <div><span>{result.model === "tomorrow_momentum" ? "T0 trigger quality" : "Trigger / confirmation"}</span><strong>{result.triggerScore ?? "—"}<small>{result.triggerScore === null ? " awaiting T0" : "/100"}</small></strong><p>{result.triggerScore === null ? "Pre-breakout setups do not receive trigger points." : `T0 ${result.trigger.t0Date ?? "—"}${result.trigger.t1Date ? ` · T1 ${result.trigger.t1Date}` : ""}.`}</p></div>
-        <div><span>{result.model === "tomorrow_momentum" ? "Tomorrow momentum score" : "Research-priority score"}</span><strong>{result.score}<small>/100</small></strong><p>Weighted subtotal {result.scoreBeforeCaps}/100{result.scoreCaps.length ? ` · ${result.scoreCaps.length} cap${result.scoreCaps.length === 1 ? "" : "s"} applied` : " · no score cap applied"}.</p></div>
+      <div className="bible-summary">
+        <div><span>Best valid family</span><strong>{result.topFamily.name}</strong><p>{result.topFamily.summary}</p></div>
+        <div><span>Data completeness</span><strong>{result.topFamily.completeness}%</strong><p>{result.topFamily.knownWeight} of {result.topFamily.totalWeight} weighted evidence units were reproducible.</p></div>
+        <div><span>Current action state</span><strong>{result.topFamily.status === "qualified" ? "Trigger qualified" : result.topFamily.status === "watch" ? "Wait for trigger" : "Verify missing data"}</strong><p>No family is allowed to borrow points from a different setup.</p></div>
       </div>
 
-      <div className="result-grid">
-        <section className="score-panel">
-          <h4>State-adjusted scoring</h4>
-          <MetricBar label="Base & pattern quality" value={result.scoreBreakdown.baseQuality} max={result.scoreMaximums.baseQuality} />
-          <MetricBar label={result.model === "tomorrow_momentum" ? "EMA trend alignment" : "Trend & Nifty RS"} value={result.scoreBreakdown.trendRelativeStrength} max={result.scoreMaximums.trendRelativeStrength} />
-          {result.scoreMaximums.t0Impulse > 0 && <MetricBar label="T0 impulse" value={result.scoreBreakdown.t0Impulse} max={result.scoreMaximums.t0Impulse} />}
-          {result.scoreMaximums.t1Hold > 0 && <MetricBar label="T1 hold / continuation" value={result.scoreBreakdown.t1Hold} max={result.scoreMaximums.t1Hold} />}
-          <MetricBar label="Volume behavior" value={result.scoreBreakdown.volumeBehavior} max={result.scoreMaximums.volumeBehavior} />
-          <MetricBar label="Execution, R:R & liquidity" value={result.scoreBreakdown.executionRisk} max={result.scoreMaximums.executionRisk} />
-        </section>
-
+      <div className="result-grid bible-result-grid">
         <section className="thesis-panel">
           <h4>Why it ranked here</h4>
           <ul className="reason-list">{result.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
         </section>
-
         <section className="trade-plan">
           <div><span>Entry gate</span><strong>{result.levels.entryGate}</strong></div>
-          <div><span>No-chase rule</span><strong>{result.levels.noChaseAbove}</strong></div>
-          <div><span>Invalidation</span><strong>{result.levels.invalidation}</strong></div>
-          <div className="level-row">
-            <p><span>Support</span><strong>{result.levels.supports.map(formatInr).join(" · ")}</strong></p>
-            <p><span>Resistance</span><strong>{result.levels.resistances.map(formatInr).join(" · ")}</strong></p>
-          </div>
+          <div><span>Structural invalidation</span><strong>{result.levels.invalidation}</strong></div>
+          <div><span>Position-risk rule</span><strong>{result.levels.positionRiskFormula}</strong></div>
+          <div className="level-row"><p><span>Support map</span><strong>{result.levels.supports.map(formatInr).join(" · ")}</strong></p><p><span>Resistance map</span><strong>{result.levels.resistances.map(formatInr).join(" · ")}</strong></p></div>
         </section>
       </div>
 
-      <details className="deep-dive">
-        <summary>Open pattern, T0/T1 and indicator audit</summary>
-        <div className="audit-grid">
-          <section>
-            <h4>Pattern hierarchy</h4>
-            {result.patterns.length ? result.patterns.map((pattern) => <div className="pattern-row" key={pattern.code}><div><strong>{pattern.name}</strong>{pattern.primary && <span>PRIMARY · SCORED ONCE</span>}</div><b>{pattern.confidence}%</b><p>{pattern.evidence.join(" ")}</p></div>) : <p className="empty-audit">No named pattern cleared the deterministic confidence floor.</p>}
-          </section>
-          <section>
-            <h4>Trigger audit</h4>
-            <dl className="trigger-facts">
-              <div><dt>T0 / T1</dt><dd>{result.trigger.t0Date ?? "Not assigned"} / {result.trigger.t1Date ?? "—"}</dd></div>
-              <div><dt>Pivot + buffer</dt><dd>{formatInr(result.trigger.pivot ?? 0)} + {formatInr(result.trigger.breakoutBuffer ?? 0)}</dd></div>
-              <div><dt>T0 volume / range</dt><dd>{formatMetric(result.trigger.t0VolumeRatio, "x")} / {formatMetric(result.trigger.t0RangeAtr, " ATR")}</dd></div>
-              <div><dt>T0 CLV / strength</dt><dd>{formatMetric(result.trigger.t0CloseLocation)} / {formatMetric(result.trigger.t0StrengthPct, "%")}</dd></div>
-              <div><dt>T1 gap / retracement</dt><dd>{formatMetric(result.trigger.t1GapPct, "%")} / {formatMetric(result.trigger.t1RetracementPct, "%")}</dd></div>
-              <div><dt>T1 dry-up / range position</dt><dd>{formatMetric(result.trigger.t1VolumeDryUpRatio, "x")} / {formatMetric(result.trigger.t1CloseLocation, "%")}</dd></div>
-            </dl>
-            <ul className="audit-list">{result.trigger.audit.map((item) => <li key={item}>{item}</li>)}</ul>
-          </section>
+      <details className="deep-dive bible-audit">
+        <summary>Open the complete Bible-rule audit</summary>
+        <div className="audit-intro"><strong>Strongest setup family</strong><p>Rules are family-specific. A 10-EMA pullback does not use a breakout U/D threshold; a reversal does not require an already mature Stage 2 in the same way as continuation.</p></div>
+        {checksByPhase.map((group) => <section className="rule-section" key={group.phase}><h4>{group.phase}</h4>{group.checks.map((rule) => <RuleRow key={rule.id} rule={rule} />)}</section>)}
+
+        <section className="family-ladder"><h4>All applicable family evaluations</h4><FamilyRow family={result.topFamily} primary />{result.families.slice(1).map((family) => <FamilyRow family={family} key={family.id} />)}</section>
+
+        <section className="shared-audit"><h4>Shared process checks</h4>{result.sharedChecks.map((rule) => <RuleRow key={rule.id} rule={rule} />)}</section>
+
+        <div className="indicator-strip bible-indicators">
+          <div><span>Trend proxy D / W</span><strong>{result.metrics.dailyTrendProxy} / {result.metrics.weeklyTrendProxy}</strong></div>
+          <div><span>Stage / GMMA proxy</span><strong>{result.metrics.stageProxy} · {result.metrics.gmmaState}</strong></div>
+          <div><span>DCR / ADX / ATR</span><strong>{metric(result.metrics.dcr, "%")} / {metric(result.metrics.adx14)} / {metric(result.metrics.atrPct, "%")}</strong></div>
+          <div><span>U/D 21d / Volume 20d / 50d</span><strong>{metric(result.metrics.upDownVolumeRatio21d, "x")} / {metric(result.metrics.volumeRatio20d, "x")} / {metric(result.metrics.volumeRatio50d, "x")}</strong></div>
+          <div><span>RS line excess 20d / 63d</span><strong>{metric(result.metrics.relativeStrength20d, "pp")} / {metric(result.metrics.relativeStrength63d, "pp")}</strong></div>
+          <div><span>Distance EMA10 / 20 / 50</span><strong>{metric(result.metrics.distance10EmaPct, "%")} / {metric(result.metrics.distance20EmaPct, "%")} / {metric(result.metrics.distance50EmaPct, "%")}</strong></div>
+          <div><span>EMA squeeze / duration</span><strong>{metric(result.metrics.emaSqueezeAtr, " ATR")} · P{metric(result.metrics.emaSqueezePercentile)} · {result.metrics.emaSqueezeDuration} bars</strong></div>
+          <div><span>TTM / Bollinger gap</span><strong>{result.metrics.ttmSqueeze === null ? "unknown" : result.metrics.ttmSqueeze ? "active" : "inactive"} / {metric(result.metrics.bollingerGapPct, "%")}</strong></div>
+          <div><span>IV proxy</span><strong>{result.metrics.lastIvProxyDate ?? "none"} · {metric(result.metrics.ivProxyVolumeRatio, "x")} · DCR {metric(result.metrics.ivProxyDcr, "%")}</strong></div>
+          <div><span>RSI D / W / 15m</span><strong>{metric(result.metrics.rsi14)} / {metric(result.metrics.weeklyRsi14)} / {metric(result.metrics.intradayRsi14)}</strong></div>
+          <div><span>MACD hist D / W / 15m</span><strong>{metric(result.metrics.macdHistogram)} / {metric(result.metrics.weeklyMacdHistogram)} / {metric(result.metrics.intradayMacdHistogram)}</strong></div>
+          <div><span>Turnover / session volume</span><strong>₹{metric(result.metrics.averageTurnoverCrore20d, " cr")} / {metric(result.metrics.sessionVolumeRatio20d, "x")}</strong></div>
         </div>
-        <div className="indicator-strip">
-          <div><span>RSI · D / W / 15m</span><strong>{formatMetric(result.metrics.rsi14)} / {formatMetric(result.metrics.weeklyRsi14)} / {formatMetric(result.metrics.intradayRsi14)}</strong></div>
-          <div><span>MACD hist · D / W / 15m</span><strong>{formatMetric(result.metrics.macdHistogram)} / {formatMetric(result.metrics.weeklyMacdHistogram)} / {formatMetric(result.metrics.intradayMacdHistogram)}</strong></div>
-          <div><span>ADX / ATR</span><strong>{formatMetric(result.metrics.adx14)} / {formatMetric(result.metrics.atrPct, "%")}</strong></div>
-          <div><span>Daily / session volume</span><strong>{formatMetric(result.metrics.volumeRatio20d, "x")} / {formatMetric(result.metrics.sessionVolumeRatio20d, "x")}</strong></div>
-          <div><span>{result.model === "tomorrow_momentum" ? "CMF / 20d / 50d volume" : "CMF / Nifty RS"}</span><strong>{result.model === "tomorrow_momentum" ? `${formatMetric(result.metrics.cmf20)} / ${formatMetric(result.metrics.volumeRatio20d, "x")} / ${formatMetric(result.metrics.volumeRatio50d, "x")}` : `${formatMetric(result.metrics.cmf20)} / ${formatMetric(result.metrics.relativeStrength20d, " pp")}`}</strong></div>
-          <div><span>EMA squeeze</span><strong>{formatMetric(result.metrics.emaSqueezeAtr, " ATR")} · P{formatMetric(result.metrics.emaSqueezePercentile)}</strong></div>
-          <div><span>Base / contraction</span><strong>{formatMetric(result.metrics.baseDepthPct, "%")} / {formatMetric(result.metrics.rangeContractionRatio, "x")}</strong></div>
-          <div><span>Accumulation proxy</span><strong>{result.metrics.accumulationDays20} up / {result.metrics.distributionDays20} down · {formatMetric(result.metrics.upDownVolumeRatio20d, "x")}</strong></div>
-          <div><span>Avg turnover</span><strong>Rs {formatMetric(result.metrics.averageTurnoverCrore, " cr")}</strong></div>
+
+        <div className="ema-wrap"><table><thead><tr><th>Timeframe</th>{EMA_PERIODS.map((period) => <th key={period}>EMA {period}</th>)}</tr></thead><tbody>{emaRows.map(([label, values]) => <tr key={label}><th>{label}</th>{EMA_PERIODS.map((period) => <td key={period}>{values[String(period)] ? formatInr(values[String(period)] as number) : "—"}</td>)}</tr>)}</tbody></table></div>
+        <div className="evidence-columns">
+          <div className="evidence-box"><strong>Reproducible evidence</strong><ul>{result.evidence.map((item) => <li key={item}>{item}</li>)}</ul></div>
+          <div className="unknown-box"><strong>Explicitly unavailable — never guessed</strong><ul>{result.unavailable.map((item) => <li key={item}>{item}</li>)}</ul></div>
         </div>
-        <div className="ema-wrap">
-          <table>
-            <thead><tr><th>Timeframe</th>{EMA_PERIODS.map((period) => <th key={period}>EMA {period}</th>)}</tr></thead>
-            <tbody>{emaRows.map(([label, values]) => <tr key={label}><th>{label}</th>{EMA_PERIODS.map((period) => <td key={period}>{values[String(period)] ? formatInr(values[String(period)] as number) : "—"}</td>)}</tr>)}</tbody>
-          </table>
-        </div>
-        <div className="evidence-box"><strong>Data and interpretation limits</strong><ul>{result.evidence.map((item) => <li key={item}>{item}</li>)}</ul></div>
-        <div className="risk-box"><strong>Risks to respect</strong><ul>{result.risks.map((risk) => <li key={risk}>{risk}</li>)}</ul></div>
-        <p className="as-of">Prices are based on the latest completed bar: {new Date(result.asOf).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium" })}.</p>
+        <div className="risk-box"><strong>Risks and unresolved checks</strong><ul>{result.risks.map((risk) => <li key={risk}>{risk}</li>)}</ul></div>
+        <p className="as-of">Latest completed candle: {new Date(result.asOf).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium" })} · Methodology {result.methodologyVersion}.</p>
       </details>
     </article>
   );
@@ -237,228 +207,97 @@ export function StockAnalyzer() {
 
   async function runOcr() {
     if (!images.length) return;
-    setStage("ocr");
-    setError("");
-    setProgress(0);
+    setStage("ocr"); setError(""); setProgress(0);
     try {
       const { createWorker, PSM } = await import("tesseract.js");
-      const worker = await createWorker("eng", 1, {
-        logger: (message) => {
-          if (message.status === "recognizing text") setProgress(Math.round((message.progress ?? 0) * 100));
-        },
-      });
-      await worker.setParameters({
-        tessedit_pageseg_mode: PSM.SPARSE_TEXT,
-        tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&.-:% ",
-        preserve_interword_spaces: "1",
-      });
+      const worker = await createWorker("eng", 1, { logger: (message) => { if (message.status === "recognizing text") setProgress(Math.round((message.progress ?? 0) * 100)); } });
+      await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT, tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&.-:% ", preserve_interword_spaces: "1" });
       const textParts: string[] = [];
       for (let index = 0; index < images.length; index += 1) {
-        const prepared = await prepareForOcr(images[index].file);
-        const { data } = await worker.recognize(prepared);
-        textParts.push(data.text);
-        setProgress(Math.round(((index + 1) / images.length) * 100));
+        const { data } = await worker.recognize(await prepareForOcr(images[index].file));
+        textParts.push(data.text); setProgress(Math.round(((index + 1) / images.length) * 100));
       }
       await worker.terminate();
       const combined = textParts.join("\n");
       const candidates = extractTickerCandidates(combined);
-      setRawOcr(combined);
-      setSymbolsText(candidates.join("\n"));
-      resetAfterEdit();
+      setRawOcr(combined); setSymbolsText(candidates.join("\n")); resetAfterEdit();
       if (!candidates.length) setError("No ticker-like text was found. Try a tighter screenshot or paste the symbols manually.");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "OCR could not read these screenshots.");
-    } finally {
-      setStage("idle");
-    }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "OCR could not read these screenshots."); }
+    finally { setStage("idle"); }
   }
 
   async function validateSymbols() {
     if (!parsedSymbols.length) return;
-    setStage("validate");
-    setError("");
-    setConfirmed(false);
-    setResults([]);
+    setStage("validate"); setError(""); setConfirmed(false); setResults([]);
     try {
-      const response = await fetch("/api/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ candidates: parsedSymbols }),
-      });
+      const response = await fetch("/api/validate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ candidates: parsedSymbols }) });
       const payload = await response.json() as ValidationResponse & { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Ticker validation failed.");
-      setValidated(payload);
-      setSymbolsText(payload.valid.join("\n"));
+      setValidated(payload); setSymbolsText(payload.valid.join("\n"));
       if (!payload.valid.length) setError("None of the extracted tokens matched an active NSE equity.");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Ticker validation failed.");
-    } finally {
-      setStage("idle");
-    }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Ticker validation failed."); }
+    finally { setStage("idle"); }
   }
 
   function applySuggestion(original: string, suggestion: string) {
     const current = validated?.valid ?? [];
     const unresolved = validated?.invalid.filter((symbol) => symbol !== original) ?? [];
-    setSymbolsText([...new Set([...current, suggestion, ...unresolved])].join("\n"));
-    resetAfterEdit();
-    setError(`Replaced OCR token ${original} with ${suggestion}. Validate the updated list once more.`);
+    setSymbolsText([...new Set([...current, suggestion, ...unresolved])].join("\n")); resetAfterEdit();
+    setError(`Replaced OCR token ${original} with ${suggestion}. Validate the list again.`);
   }
 
   async function analyze() {
     const symbols = validated?.valid ?? [];
     if (!confirmed || !symbols.length) return;
-    setStage("analyze");
-    setError("");
-    setResults([]);
-    setRejected([]);
-    setProgress(0);
+    setStage("analyze"); setError(""); setResults([]); setRejected([]); setProgress(0);
     const batches: string[][] = [];
     for (let index = 0; index < symbols.length; index += 20) batches.push(symbols.slice(index, index + 20));
     const allCandidates: CandidateResult[] = [];
     const allRejected: RejectedCandidate[] = [];
-    let completed = 0;
-    let firstGeneratedAt = "";
-    let cursor = 0;
-
+    let completed = 0; let firstGeneratedAt = ""; let cursor = 0;
     async function worker() {
       while (cursor < batches.length) {
-        const batchIndex = cursor;
-        cursor += 1;
-        const response = await fetch("/api/analyze", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ symbols: batches[batchIndex], strategy }),
-        });
+        const batchIndex = cursor; cursor += 1;
+        const response = await fetch("/api/analyze", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbols: batches[batchIndex], strategy }) });
         const payload = await response.json() as AnalyzeResponse;
         if (!response.ok) throw new Error(payload.error ?? `Batch ${batchIndex + 1} failed.`);
-        allCandidates.push(...payload.candidates);
-        allRejected.push(...payload.rejected);
-        firstGeneratedAt ||= payload.generatedAt;
-        completed += 1;
-        setProgress(Math.round((completed / batches.length) * 100));
+        allCandidates.push(...payload.candidates); allRejected.push(...payload.rejected); firstGeneratedAt ||= payload.generatedAt;
+        completed += 1; setProgress(Math.round((completed / batches.length) * 100));
       }
     }
-
     try {
       await Promise.all(Array.from({ length: Math.min(2, batches.length) }, () => worker()));
-      setResults(allCandidates.sort((a, b) => b.score - a.score).slice(0, strategy === "swing" ? 3 : 5));
+      setResults(allCandidates.sort((a, b) => (b.rankTier - a.rankTier) || (b.readinessScore - a.readinessScore)).slice(0, 5));
       setRejected(allRejected.sort((a, b) => a.symbol.localeCompare(b.symbol)));
       setGeneratedAt(firstGeneratedAt || new Date().toISOString());
-      if (!allCandidates.length) setError(strategy === "swing"
-        ? "No stock passed every strict T0 rule tonight. The model will not force a weak tomorrow candidate."
-        : "Every stock failed a data-quality or liquidity gate. Review the rejection log below.");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Analysis stopped because a market-data batch failed.");
-    } finally {
-      setStage("idle");
-    }
+      if (!allCandidates.length) setError("No stock retained a structurally viable Bible-defined setup family. The model did not force a shortlist.");
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Analysis stopped because a market-data batch failed."); }
+    finally { setStage("idle"); }
   }
 
   return (
     <main>
-      <nav className="topbar">
-        <a className="brand" href="#top" aria-label="SignalDesk home"><span className="brand-mark"><i /><i /><i /></span><span>SignalDesk</span></a>
-        <div className="nav-status"><span className="live-dot" /> NSE technical screener</div>
-        <a className="nav-link" href="#methodology">Methodology</a>
-        <ThemeToggle />
-      </nav>
-
+      <nav className="topbar"><a className="brand" href="#top" aria-label="SignalDesk home"><span className="brand-mark"><i /><i /><i /></span><span>SignalDesk</span></a><div className="nav-status"><span className="live-dot" /> Bible-rule NSE screener</div><a className="nav-link" href="#methodology">Methodology</a><ThemeToggle /></nav>
       <header className="hero" id="top">
-        <div className="hero-copy">
-          <span className="kicker">SCREEN · VERIFY · RANK</span>
-          <h1>From watchlist screenshot to a <em>clean shortlist.</em></h1>
-          <p>Read 100–200 TradingView tickers, verify every symbol, then isolate up to three strict T0 breakouts using only price, volume and derived technical indicators.</p>
-          <div className="hero-points"><span><b>01</b> No silent OCR guesses</span><span><b>02</b> Pure technical T0 model</span><span><b>03</b> Entry + no-chase rules</span></div>
-        </div>
-        <div className="hero-card" aria-label="Scoring overview">
-          <span className="mini-label">RESEARCH PIPELINE</span>
-          <div className="pipeline-row"><b>Screenshot</b><span>→</span><b>NSE verify</b><span>→</span><b>Market data</b></div>
-          <div className="pipeline-chart"><span style={{ height: "34%" }} /><span style={{ height: "48%" }} /><span style={{ height: "44%" }} /><span style={{ height: "70%" }} /><span style={{ height: "63%" }} /><span style={{ height: "88%" }} /></div>
-          <div className="pipeline-score"><div><strong>0–3</strong><span>tomorrow candidates</span></div><p>Latest-bar T0 only<br />No forced shortlist</p></div>
-        </div>
+        <div className="hero-copy"><span className="kicker">SCREEN · VERIFY · CLASSIFY</span><h1>One watchlist. <em>Sixteen setup engines.</em></h1><p>Read 100–200 TradingView tickers, verify every symbol, and classify each stock under the exact setup family it actually fits—without mixing incompatible rules.</p><div className="hero-points"><span><b>01</b> No silent OCR guesses</span><span><b>02</b> Family-specific gates</span><span><b>03</b> Pass · fail · unknown</span></div></div>
+        <div className="hero-card" aria-label="Analysis pipeline"><span className="mini-label">BIBLE MODEL · V4</span><div className="pipeline-row"><b>Shared gates</b><span>→</span><b>Setup family</b><span>→</span><b>Trigger</b></div><div className="pipeline-chart"><span style={{ height: "42%" }} /><span style={{ height: "55%" }} /><span style={{ height: "49%" }} /><span style={{ height: "74%" }} /><span style={{ height: "67%" }} /><span style={{ height: "91%" }} /></div><div className="pipeline-score"><div><strong>0–5</strong><span>research candidates</span></div><p>No generic blended score<br />No forced shortlist</p></div></div>
       </header>
 
       <section className="workspace" aria-label="Stock screening workspace">
         <div className="step-rail"><span className="active">1</span><i /><span className={validated ? "active" : ""}>2</span><i /><span className={results.length ? "active" : ""}>3</span></div>
         <div className="workflow-grid">
-          <section className="panel upload-panel">
-            <div className="panel-title"><span>01</span><div><h2>Add screenshots</h2><p>PNG, JPG or WEBP · up to 12 images</p></div></div>
-            <div
-              className={`dropzone ${images.length ? "has-files" : ""}`}
-              onClick={() => inputRef.current?.click()}
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => { event.preventDefault(); addFiles([...event.dataTransfer.files]); }}
-            >
-              <input ref={inputRef} type="file" accept="image/*" multiple hidden onChange={(event) => addFiles([...(event.target.files ?? [])])} />
-              <div className="upload-icon">↑</div>
-              <strong>Drop watchlist screenshots</strong>
-              <span>or click to browse</span>
-            </div>
-            {images.length > 0 && <div className="thumbs">{images.map((image, index) => <div key={`${image.file.name}-${index}`}><Image unoptimized fill sizes="62px" src={image.url} alt={`Watchlist upload ${index + 1}`} /><button onClick={() => setImages((current) => current.filter((_, item) => item !== index))} aria-label={`Remove image ${index + 1}`}>×</button></div>)}</div>}
-            <button className="button secondary" onClick={runOcr} disabled={!images.length || stage !== "idle"}>{stage === "ocr" ? `Reading screenshots · ${progress}%` : "Read tickers from images"}</button>
-            <p className="privacy-note"><span>●</span> Images are processed in your browser and are not uploaded to our server.</p>
-          </section>
-
-          <section className="panel confirm-panel">
-            <div className="panel-title"><span>02</span><div><h2>Verify the list</h2><p>One symbol per line · NSE equities</p></div></div>
-            <textarea
-              value={symbolsText}
-              onChange={(event) => { setSymbolsText(event.target.value); resetAfterEdit(); }}
-              placeholder={"ACMESOLAR\nAEROFLEX\nRELIANCE\nHDFCBANK"}
-              aria-label="Ticker symbols"
-            />
-            <div className="list-meta"><span>{parsedSymbols.length} candidates</span><button type="button" onClick={() => setSymbolsText("")}>Clear</button></div>
-            <button className="button outline" onClick={validateSymbols} disabled={!parsedSymbols.length || stage !== "idle"}>{stage === "validate" ? "Checking symbol identities…" : "Validate against NSE"}</button>
-            {validated && <div className="validation-box">
-              <div><span className="check">✓</span><strong>{validated.valid.length} verified</strong><small>{validated.source}</small></div>
-              {validated.invalid.length > 0 && <div className="invalid-list"><b>{validated.invalid.length} unverified OCR tokens</b>{validated.invalid.map((symbol) => <p key={symbol}><span>{symbol}</span>{validated.suggestions?.[symbol]?.length ? <span className="suggestions">Did you mean {validated.suggestions[symbol].map((suggestion) => <button key={suggestion} type="button" onClick={() => applySuggestion(symbol, suggestion)}>{suggestion}</button>)}</span> : <small>No close NSE match</small>}</p>)}</div>}
-              {validated.warning && <p className="warning">{validated.warning}</p>}
-            </div>}
-            {validated?.valid.length ? <label className="confirm-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I checked the verified symbols. Analyze exactly this list.</span></label> : null}
-          </section>
-
-          <section className="panel run-panel">
-            <div className="panel-title"><span>03</span><div><h2>Set the lens</h2><p>Choose the intended holding period</p></div></div>
-            <div className="strategy-switch">
-              <button className={strategy === "swing" ? "selected" : ""} onClick={() => setStrategy("swing")}><strong>Tomorrow momentum</strong><span>Strict T0 · next 1–2 sessions</span></button>
-              <button className={strategy === "positional" ? "selected" : ""} onClick={() => setStrategy("positional")}><strong>Positional</strong><span>2–8 weeks</span></button>
-            </div>
-            <div className="gates">
-              <div><span className={validated?.valid.length ? "gate-ok" : ""}>{validated?.valid.length ? "✓" : "○"}</span> Symbols validated</div>
-              <div><span className={confirmed ? "gate-ok" : ""}>{confirmed ? "✓" : "○"}</span> Human confirmation</div>
-              <div><span>✓</span> Fail-closed data checks</div>
-            </div>
-            <button className="button primary" onClick={analyze} disabled={!confirmed || !validated?.valid.length || stage !== "idle"}>{stage === "analyze" ? `Analyzing · ${progress}%` : strategy === "swing" ? `Find 0–3 tomorrow candidates from ${validated?.valid.length ?? 0}` : `Rank top 5 from ${validated?.valid.length ?? 0} stocks`}</button>
-            <p className="run-note">Scores are a research-priority screen, not a buy recommendation.</p>
-          </section>
+          <section className="panel upload-panel"><div className="panel-title"><span>01</span><div><h2>Add screenshots</h2><p>PNG, JPG or WEBP · up to 12 images</p></div></div><div className={`dropzone ${images.length ? "has-files" : ""}`} onClick={() => inputRef.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); addFiles([...event.dataTransfer.files]); }}><input ref={inputRef} type="file" accept="image/*" multiple hidden onChange={(event) => addFiles([...(event.target.files ?? [])])} /><div className="upload-icon">↑</div><strong>Drop watchlist screenshots</strong><span>or click to browse</span></div>{images.length > 0 && <div className="thumbs">{images.map((image, index) => <div key={`${image.file.name}-${index}`}><Image unoptimized fill sizes="62px" src={image.url} alt={`Watchlist upload ${index + 1}`} /><button onClick={() => setImages((current) => current.filter((_, item) => item !== index))} aria-label={`Remove image ${index + 1}`}>×</button></div>)}</div>}<button className="button secondary" onClick={runOcr} disabled={!images.length || stage !== "idle"}>{stage === "ocr" ? `Reading screenshots · ${progress}%` : "Read tickers from images"}</button><p className="privacy-note"><span>●</span> Images are processed in your browser and are not uploaded to our server.</p></section>
+          <section className="panel confirm-panel"><div className="panel-title"><span>02</span><div><h2>Verify the list</h2><p>One symbol per line · NSE equities</p></div></div><textarea value={symbolsText} onChange={(event) => { setSymbolsText(event.target.value); resetAfterEdit(); }} placeholder={"ACMESOLAR\nAEROFLEX\nRELIANCE\nHDFCBANK"} aria-label="Ticker symbols" /><div className="list-meta"><span>{parsedSymbols.length} candidates</span><button type="button" onClick={() => setSymbolsText("")}>Clear</button></div><button className="button outline" onClick={validateSymbols} disabled={!parsedSymbols.length || stage !== "idle"}>{stage === "validate" ? "Checking symbol identities…" : "Validate against NSE"}</button>{validated && <div className="validation-box"><div><span className="check">✓</span><strong>{validated.valid.length} verified</strong><small>{validated.source}</small></div>{validated.invalid.length > 0 && <div className="invalid-list"><b>{validated.invalid.length} unverified OCR tokens</b>{validated.invalid.map((symbol) => <p key={symbol}><span>{symbol}</span>{validated.suggestions?.[symbol]?.length ? <span className="suggestions">Did you mean {validated.suggestions[symbol].map((suggestion) => <button key={suggestion} type="button" onClick={() => applySuggestion(symbol, suggestion)}>{suggestion}</button>)}</span> : <small>No close NSE match</small>}</p>)}</div>}{validated.warning && <p className="warning">{validated.warning}</p>}</div>}{validated?.valid.length ? <label className="confirm-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I checked the verified symbols. Analyze exactly this list.</span></label> : null}</section>
+          <section className="panel run-panel"><div className="panel-title"><span>03</span><div><h2>Set the holding lens</h2><p>Only applicable setup families are evaluated</p></div></div><div className="strategy-switch"><button className={strategy === "swing" ? "selected" : ""} onClick={() => setStrategy("swing")}><strong>Swing</strong><span>1–10 sessions · trigger focused</span></button><button className={strategy === "positional" ? "selected" : ""} onClick={() => setStrategy("positional")}><strong>Positional</strong><span>2–8 weeks · structure focused</span></button></div><div className="gates"><div><span className={validated?.valid.length ? "gate-ok" : ""}>{validated?.valid.length ? "✓" : "○"}</span> Symbols validated</div><div><span className={confirmed ? "gate-ok" : ""}>{confirmed ? "✓" : "○"}</span> Human confirmation</div><div><span>✓</span> Nifty 500 + completed-candle gates</div></div><button className="button primary" onClick={analyze} disabled={!confirmed || !validated?.valid.length || stage !== "idle"}>{stage === "analyze" ? `Analyzing · ${progress}%` : `Classify and rank up to 5 from ${validated?.valid.length ?? 0}`}</button><p className="run-note">This is a research-candidate funnel, not a return prediction or buy recommendation.</p></section>
         </div>
         {error && <div className="error-banner" role="alert"><strong>Analysis note</strong><span>{error}</span></div>}
         {rawOcr && <details className="ocr-audit"><summary>Inspect raw OCR text</summary><pre>{rawOcr}</pre></details>}
       </section>
 
-      {(results.length > 0 || rejected.length > 0) && <section className="results-section" id="results">
-        <div className="section-heading">
-          <div><span className="kicker">RANKED RESEARCH QUEUE</span><h2>{strategy === "swing" ? `${results.length} strict candidate${results.length === 1 ? "" : "s"} for tomorrow.` : "Five setups worth a closer look."}</h2></div>
-          <p>{generatedAt ? `Generated ${new Date(generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST` : ""}<br />Only complete, identity-matched datasets that pass hard rejection gates can appear here.</p>
-        </div>
-        <div className="result-list">{results.map((result, index) => <ResultCard key={result.symbol} result={result} rank={index + 1} />)}</div>
-        {rejected.length > 0 && <details className="rejection-log"><summary>{rejected.length} stocks excluded by technical or reliability gates</summary><div>{rejected.map((item) => <p key={item.symbol}><strong>{item.symbol}</strong><span>{item.reason}</span></p>)}</div></details>}
-      </section>}
+      {(results.length > 0 || rejected.length > 0) && <section className="results-section" id="results"><div className="section-heading"><div><span className="kicker">FAMILY-CLASSIFIED RESEARCH QUEUE</span><h2>{results.length ? `${results.length} strongest reproducible setup${results.length === 1 ? "" : "s"}.` : "No setup survived the gates."}</h2></div><p>{generatedAt ? `Generated ${new Date(generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST` : ""}<br />Qualified, watch, and missing-evidence states are deliberately separated.</p></div><div className="result-list">{results.map((result, index) => <ResultCard key={result.symbol} result={result} rank={index + 1} />)}</div>{rejected.length > 0 && <details className="rejection-log"><summary>{rejected.length} stocks excluded by reliability or all-family structural gates</summary><div>{rejected.map((item) => <p key={item.symbol}><strong>{item.symbol}</strong><span>{item.reason}</span></p>)}</div></details>}</section>}
 
-      <section className="methodology" id="methodology">
-        <div className="section-heading"><div><span className="kicker">METHODOLOGY · V3</span><h2>Built to show its work.</h2></div><p>Tomorrow mode is price-and-volume only, admits the latest completed T0 bar, and returns nothing when no chart clears the qualification floor.</p></div>
-        <div className="method-grid">
-          <article><span>25</span><h3>Base & compression</h3><p>EMA squeeze, VCP, mini coils, flags, N patterns, base depth and range contraction. Only the primary pattern adds points.</p></article>
-          <article><span>15</span><h3>EMA trend alignment</h3><p>Price and EMA 5, 10, 20, 50, 100, 150 and 200 structure across daily, weekly and 15-minute bars. No sector, Nifty or fundamental scoring.</p></article>
-          <article><span>30</span><h3>T0 breakout quality</h3><p>Buffered pivot clearance, closing position, candle body, upper wick, ATR expansion and gap quality on the latest completed daily bar.</p></article>
-          <article><span>20</span><h3>Volume confirmation</h3><p>T0 expansion versus 20- and 50-day baselines, CMF, up/down volume and accumulation-versus-distribution pressure proxies.</p></article>
-          <article><span>10</span><h3>Tomorrow entry quality</h3><p>Pivot extension, exhaustion risk, range quality, 15-minute price structure and an explicit no-chase ceiling.</p></article>
-        </div>
-        <div className="reliability-card"><strong>Reliability contract</strong><p>OCR is only a draft. The app validates identity, requires your confirmation, checks freshness and history depth, compares snapshot price to the last completed bar, and rejects questionable data. Tomorrow mode accepts only a qualifying latest-bar T0 and may return zero names. Accumulation is a price/volume proxy, not proof of institutional buying. No technical model can guarantee a next-day move.</p></div>
-      </section>
-
-      <footer><div className="brand"><span className="brand-mark"><i /><i /><i /></span><span>SignalDesk</span></div><p>Technical research only. Not investment advice. Confirm corporate actions, news, liquidity and personal risk before trading.</p><a href="#top">Back to top ↑</a></footer>
+      <section className="methodology" id="methodology"><div className="section-heading"><div><span className="kicker">METHODOLOGY · V4 BIBLE MODEL</span><h2>Classification before scoring.</h2></div><p>Every score is the weighted rule match inside one setup family. It is never a probability of tomorrow’s return.</p></div><div className="method-grid"><article><span>01</span><h3>Integrity first</h3><p>Verified NSE identity, completed bars, EMA200 depth, 15-minute depth, Nifty 500 benchmark and non-zero volume must pass before family analysis.</p></article><article><span>02</span><h3>Regime and stage</h3><p>Nifty 500, Stage 2, rising EMA50, daily/weekly trend, GMMA proxy and RS-line context are kept distinct. Sector and breadth remain explicit unknowns without data.</p></article><article><span>03</span><h3>Sixteen families</h3><p>Breakout, 10/20/50-EMA pullbacks, momentum rest, 3WTC, HTF, TTM, IV pause, N/weekly flag, fake breakdown, reversals, support bounce and PEG pause.</p></article><article><span>04</span><h3>Exact thresholds</h3><p>U/D thresholds stay setup-specific. DCR remains contextual. DEMA means Daily EMA. RS line is never mislabeled as a proprietary RS Rating.</p></article><article><span>05</span><h3>Trigger and risk</h3><p>Structure, confirmation, execution and context are audited separately. Entry follows a completed trigger; invalidation is structural; position risk equals allocation × stop distance.</p></article></div><div className="reliability-card"><strong>Reliability contract</strong><p>Unknown proprietary indicators, participant identity, sector leadership, fundamentals, filings and event calendars are never invented or silently scored as failures. Historical examples teach rules; they never become live signals. The app may return zero qualified names. No technical process can guarantee an extraordinary move tomorrow.</p></div></section>
+      <footer><div className="brand"><span className="brand-mark"><i /><i /><i /></span><span>SignalDesk</span></div><p>Public-equity research only. Not investment advice. Verify filings, events, liquidity, slippage and personal risk before trading.</p><a href="#top">Back to top ↑</a></footer>
     </main>
   );
 }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   analyzeCandidate,
-  barsFromYahoo,
+  completedDailyBarsFromYahoo,
   type Bar,
   type CandidateResult,
   type RejectedCandidate,
@@ -77,13 +77,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "No valid NSE symbols were supplied." }, { status: 400 });
     }
 
-    let benchmarkDaily: Bar[] = [];
-    if (strategy === "positional") {
-      const benchmarkSeries = await fetchSeries("^NSEI", "5y", "1d");
-      benchmarkDaily = barsFromYahoo(benchmarkSeries);
-      if (benchmarkDaily.length < 220) {
-        return NextResponse.json({ error: "Nifty 50 benchmark history is incomplete. Analysis was stopped." }, { status: 503 });
-      }
+    const benchmarkSeries = await fetchSeries("^CRSLDX", "5y", "1d");
+    const benchmarkDaily: Bar[] = completedDailyBarsFromYahoo(benchmarkSeries);
+    if (benchmarkDaily.length < 220) {
+      return NextResponse.json({ error: "Nifty 500 benchmark history is incomplete. Analysis was stopped rather than substituting the wrong regime index." }, { status: 503 });
     }
 
     const outcomes = await mapWithLimit(symbols, 4, async (symbol) => {
@@ -102,16 +99,16 @@ export async function POST(request: Request) {
     });
 
     const candidates = outcomes
-      .filter((item): item is CandidateResult => "score" in item)
-      .sort((a, b) => b.score - a.score);
+      .filter((item): item is CandidateResult => "readinessScore" in item)
+      .sort((a, b) => (b.rankTier - a.rankTier) || (b.readinessScore - a.readinessScore));
     const rejected = outcomes.filter((item): item is RejectedCandidate => "reason" in item);
 
     return NextResponse.json({
       candidates,
       rejected,
-      methodologyVersion: "3.0.0",
+      methodologyVersion: "4.0.0-bible",
       generatedAt: new Date().toISOString(),
-      source: "Yahoo Finance chart history; NSE symbols only",
+      source: "Yahoo Finance chart history; NSE symbols; Nifty 500 (^CRSLDX) benchmark",
     }, {
       headers: { "Cache-Control": "no-store" },
     });

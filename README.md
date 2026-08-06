@@ -1,63 +1,44 @@
-# SignalDesk / TV Stock Analyzer
+# SignalDesk NSE Watchlist Analyzer
 
-SignalDesk turns TradingView watchlist screenshots into a verified NSE ticker list, then ranks the five strongest technical research candidates for the next session.
+SignalDesk turns TradingView watchlist screenshots or pasted NSE symbols into a family-classified research queue. Version 4 is derived exclusively from the two user-supplied Bible knowledge bases; the retired generic tomorrow/positional scoring model is not used.
 
-It is deliberately fail-closed: OCR is treated as a draft, the user must verify the normalized symbols, and stocks with incomplete, stale, mismatched, or illiquid data are excluded rather than scored.
+## What it does
 
-## What it analyzes
+- performs browser-local OCR and requires human confirmation before analysis;
+- validates symbols against an embedded official NSE equity master, with explicit correction suggestions;
+- loads five-year daily and 60-day 15-minute OHLCV histories;
+- uses Nifty 500 (`^CRSLDX`) for the stated long-regime gate and RS-line comparisons;
+- calculates EMA 5/10/20/50/100/150/200 on daily, weekly and 15-minute bars;
+- evaluates sixteen independent setup families, including breakouts, 10/20/50-EMA pullbacks, momentum rests, 3WTC, HTF, TTM squeeze, IV pause, N-pattern, weekly flag, fake breakdown and reversals;
+- returns each rule as `pass`, `fail`, `unknown`, or `not applicable` with source and evidence level;
+- ranks up to five research candidates without forcing a result;
+- displays structural entry and invalidation conditions, support/resistance and position-risk logic;
+- provides a persistent light/dark theme and larger readable type.
 
-- 15-minute, daily, and weekly price structure
-- EMA 5, 10, 20, 50, 100, 150, and 200 on every timeframe
-- RSI, MACD histogram, ADX, ATR, and Chaikin Money Flow
-- daily and current-session volume ratios
-- 20-session relative strength versus Nifty 50
-- pivot-cluster support and resistance
-- reward/risk, entry confirmation, invalidation, liquidity, reasons, and risks
+## Ranking semantics
 
-The 100-point research-priority score is: trend 30, momentum 25, volume and flow 20, price location 20, and liquidity 5.
+The displayed family match is the passed weight divided by known weight inside the strongest applicable setup family. It is not a probability, expected return, price target or next-day prediction. Families do not lend points to each other.
 
-## Reliability flow
+## Fidelity controls
 
-1. OCR runs locally in the browser with Tesseract.js. Screenshots are not uploaded.
-2. Extracted tokens are checked against the official NSE equity master. Yahoo Finance identity checks are used as a disclosed fallback.
-3. The user confirms the exact verified list before analysis.
-4. The API checks symbol identity, data age, daily/intraday history depth, price consistency, market-session state, and average rupee turnover.
-5. Only candidates that clear every gate can enter the ranking. Rejections include exact reasons.
+Exact proprietary trend bars, GMMA colors, Fundamental Score, RS Rating and participant identity are never guessed. Standard GMMA, TTM and abnormal-volume calculations are labeled transparent proxies. Sector leadership, filings, fundamentals, earnings attribution, event risk and insider data remain explicit unknowns until a validated source is connected.
 
-No tool can promise zero mistakes. This design makes uncertainty visible and requires a human checkpoint before market data is requested.
+See [the Bible-model traceability contract](docs/BIBLE_MODEL_TRACEABILITY.md) for the source hashes, precedence rules, conflict register and requirement-to-code map.
 
-## Run locally
-
-Requires Node.js 22.13 or newer.
+## Local development
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`.
+Quality checks:
 
 ```bash
 npm test
 npm run lint
 ```
 
-## Architecture
+## Data and risk
 
-- Vinext / React frontend and Cloudflare-compatible API routes
-- Tesseract.js for in-browser OCR
-- official NSE equity master for symbol validation
-- Yahoo Finance chart history for OHLCV data and Nifty 50 benchmark
-- deterministic TypeScript indicator engine with unit tests
-
-Python was considered, but the production implementation uses TypeScript so OCR can remain private in the browser and the full-stack app can deploy as one Cloudflare Worker without a separate Python server.
-
-The repository includes a small Python maintenance utility for the official master snapshot:
-
-```bash
-python scripts/refresh_nse_master.py
-```
-
-## Important
-
-This is a technical research screener, not investment advice or an automated trading system. It does not place orders. Users should independently confirm corporate actions, news, liquidity, costs, and personal risk before trading.
+OHLCV and benchmark history come from Yahoo Finance chart endpoints; symbol validation is anchored to the local NSE equity master. The site is a public-equity research funnel, not investment advice. No technical process can guarantee an extraordinary move tomorrow.

@@ -4,7 +4,7 @@ import { analyzeCandidate, computeEma, computeRsi } from "../app/lib/analysis.ts
 
 function seriesFromBars(symbol, bars, marketState = "CLOSED") {
   return {
-    meta: { symbol: `${symbol}.NS`, regularMarketPrice: bars.at(-1).close, marketState },
+    meta: { symbol: `${symbol}.NS`, regularMarketPrice: bars.at(-1).close, marketState, longName: `${symbol} Limited` },
     timestamp: bars.map((bar) => bar.time),
     indicators: { quote: [{
       open: bars.map((bar) => bar.open), high: bars.map((bar) => bar.high),
@@ -14,42 +14,36 @@ function seriesFromBars(symbol, bars, marketState = "CLOSED") {
   };
 }
 
-function makeDaily(count, start = Date.UTC(2025, 0, 1) / 1000) {
+function makeDaily(count, slope = 0.22, start = Date.UTC(2025, 0, 1) / 1000) {
   return Array.from({ length: count }, (_, index) => {
-    const base = 100 + (index * 0.18) + (Math.sin(index / 7) * 2.2);
-    return { time: start + (index * 86_400), open: base - .4, high: base + 1.5, low: base - 1.3, close: base, volume: 2_500_000 + ((index % 10) * 90_000) };
+    const base = 100 + (index * slope) + (Math.sin(index / 8) * 1.15);
+    const upDay = index % 5 !== 0;
+    return {
+      time: start + (index * 86_400), open: base - (upDay ? 0.45 : -0.25),
+      high: base + 1.1, low: base - 1, close: base,
+      volume: upDay ? 3_200_000 + ((index % 7) * 80_000) : 1_900_000 + ((index % 5) * 50_000),
+    };
   });
 }
 
 function makeIntraday(count, start) {
   return Array.from({ length: count }, (_, index) => {
-    const base = 150 + (index * .018) + Math.sin(index / 12);
-    return { time: start + (index * 900), open: base - .1, high: base + .35, low: base - .3, close: base, volume: 120_000 + ((index % 20) * 2_000) };
+    const base = 150 + (index * 0.018) + (Math.sin(index / 11) * 0.4);
+    return { time: start + (index * 900), open: base - 0.08, high: base + 0.25, low: base - 0.22, close: base, volume: 90_000 + ((index % 18) * 1_500) };
   });
 }
 
-function makeCompressedDaily(count, start = Date.UTC(2025, 0, 1) / 1000) {
-  return Array.from({ length: count }, (_, index) => {
-    const base = 100 + (index * 0.01) + (Math.sin(index / 4) * 0.08);
-    return { time: start + (index * 86_400), open: base - .05, high: base + .35, low: base - .35, close: base, volume: 3_000_000 - ((index % 8) * 40_000) };
+function run(symbol = "TESTCO", daily = makeDaily(340), strategy = "swing") {
+  const intraday = makeIntraday(420, daily.at(-2).time);
+  const benchmark = makeDaily(340, 0.11);
+  return analyzeCandidate({
+    symbol,
+    dailySeries: seriesFromBars(symbol, daily),
+    intradaySeries: seriesFromBars(symbol, intraday),
+    benchmarkDaily: benchmark,
+    strategy,
+    now: new Date((daily.at(-1).time + 86_400) * 1000),
   });
-}
-
-function addBreakoutAndContinuation(base, mode = "valid") {
-  const pivot = Math.max(...base.slice(-20).map((bar) => bar.high));
-  const t0 = {
-    time: base.at(-1).time + 86_400,
-    open: pivot - 1,
-    high: pivot + 7,
-    low: pivot - 2,
-    close: pivot + 6,
-    volume: 8_500_000,
-  };
-  if (mode === "t0") return [...base, t0];
-  const t1 = mode === "failed"
-    ? { time: t0.time + 86_400, open: t0.close - .5, high: t0.close, low: t0.low - 2, close: t0.low - 1, volume: 2_000_000 }
-    : { time: t0.time + 86_400, open: t0.close - .5, high: t0.high + .4, low: t0.open + .3, close: t0.high - .4, volume: 2_200_000 };
-  return [...base, t0, t1];
 }
 
 test("EMA and RSI calculations match known sequences", () => {
@@ -57,126 +51,91 @@ test("EMA and RSI calculations match known sequences", () => {
   assert.equal(computeRsi(Array.from({ length: 20 }, (_, index) => index + 1)), 100);
 });
 
-test("complete data produces a bounded, auditable candidate", () => {
-  const daily = makeDaily(320);
-  const intraday = makeIntraday(420, daily.at(-2).time);
-  const benchmark = makeDaily(320).map((bar, index) => ({ ...bar, close: 100 + (index * .08) }));
-  const result = analyzeCandidate({
-    symbol: "TESTCO", dailySeries: seriesFromBars("TESTCO", daily),
-    intradaySeries: seriesFromBars("TESTCO", intraday), benchmarkDaily: benchmark,
-    strategy: "positional", now: new Date((daily.at(-1).time + 86_400) * 1000),
-  });
-  assert.ok("score" in result);
-  assert.ok(result.score >= 0 && result.score <= 100);
-  assert.equal(Object.values(result.scoreBreakdown).reduce((sum, value) => sum + value, 0), result.scoreBeforeCaps);
-  assert.ok(result.setupQuality >= 0 && result.setupQuality <= 100);
+test("complete data produces a bounded family-classified candidate", () => {
+  const result = run();
+  assert.ok("readinessScore" in result, result.reason);
+  assert.ok(result.readinessScore >= 0 && result.readinessScore <= 100);
+  assert.ok(result.rankTier >= 1 && result.rankTier <= 3);
+  assert.ok(result.families.length >= 10);
+  assert.equal(result.methodologyVersion, "4.0.0-bible");
   assert.deepEqual(Object.keys(result.metrics.ema), ["5", "10", "20", "50", "100", "150", "200"]);
-  assert.ok(result.reasons.length >= 4);
-  assert.ok(result.levels.entryGate.length > 20);
+  assert.ok(result.topFamily.checks.every((rule) => ["pass", "fail", "unknown", "not_applicable"].includes(rule.status)));
+  assert.ok(result.levels.positionRiskFormula.includes("allocation × stop distance"));
+  assert.ok(!("scoreBreakdown" in result));
 });
 
-test("tight EMA compression is identified as a pre-breakout setup without inventing T0", () => {
-  const daily = makeCompressedDaily(320);
-  const intraday = makeIntraday(420, daily.at(-2).time);
-  const result = analyzeCandidate({
-    symbol: "SQUEEZE", dailySeries: seriesFromBars("SQUEEZE", daily),
-    intradaySeries: seriesFromBars("SQUEEZE", intraday), benchmarkDaily: makeDaily(320),
-    strategy: "positional", now: new Date((daily.at(-1).time + 86_400) * 1000),
-  });
-  assert.ok("score" in result);
-  assert.equal(result.state, "pre_breakout");
-  assert.equal(result.trigger.t0Date, null);
-  assert.ok(result.metrics.emaSqueezeAtr < 0.8);
-  assert.ok(result.patterns.some((pattern) => pattern.code === "ema_squeeze"));
+test("setup-specific U/D thresholds are preserved instead of blended", () => {
+  const result = run("THRESHOLDS", makeDaily(340), "swing");
+  assert.ok("readinessScore" in result, result.reason);
+  const breakout = result.families.find((family) => family.id === "swing_high_breakout");
+  const pullback10 = result.families.find((family) => family.id === "pullback_10ema");
+  const pullback20 = result.families.find((family) => family.id === "pullback_20ema");
+  const momentum = result.families.find((family) => family.id === "momentum_rest");
+  assert.equal(breakout.checks.find((rule) => rule.id === "ud_breakout").threshold, "≥1.25 canonical (illustrated funnel >1)");
+  assert.equal(pullback10.checks.find((rule) => rule.id === "ud_10").threshold, "≥2x");
+  assert.equal(pullback20.checks.find((rule) => rule.id === "ud_20").threshold, "≥1.2x");
+  assert.equal(momentum.checks.find((rule) => rule.id === "momentum_ud").threshold, ">3x");
 });
 
-test("tomorrow mode rejects pre-breakout charts instead of forcing a pick", () => {
-  const daily = makeCompressedDaily(320);
-  const intraday = makeIntraday(420, daily.at(-2).time);
-  const result = analyzeCandidate({
-    symbol: "NOTREADY", dailySeries: seriesFromBars("NOTREADY", daily),
-    intradaySeries: seriesFromBars("NOTREADY", intraday), benchmarkDaily: [],
-    strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000),
-  });
-  assert.ok("reason" in result);
-  assert.match(result.reason, /latest completed daily bar is not a qualifying T0/i);
+test("pullback EMA distance thresholds remain family-specific", () => {
+  const result = run("DISTANCE", makeDaily(340), "positional");
+  assert.ok("readinessScore" in result, result.reason);
+  const pullback20 = result.families.find((family) => family.id === "pullback_20ema");
+  const pullback50 = result.families.find((family) => family.id === "pullback_50ema");
+  assert.equal(pullback20.checks.find((rule) => rule.id === "distance_20").threshold, "0.21% to 2% above EMA20");
+  assert.equal(pullback50.checks.find((rule) => rule.id === "distance_50").threshold, "0.15% to 3% above EMA50");
 });
 
-test("the latest qualifying completed breakout bar is assigned as T0", () => {
-  const daily = addBreakoutAndContinuation(makeDaily(319), "t0");
-  const intraday = makeIntraday(420, daily.at(-2).time);
-  const result = analyzeCandidate({
-    symbol: "BREAKOUT", dailySeries: seriesFromBars("BREAKOUT", daily),
-    intradaySeries: seriesFromBars("BREAKOUT", intraday), benchmarkDaily: makeDaily(320),
-    strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000),
-  });
-  assert.ok("score" in result);
-  assert.equal(result.state, "t0_breakout");
-  assert.equal(result.trigger.t0Date, new Date(daily.at(-1).time * 1000).toISOString().slice(0, 10));
-  assert.equal(result.trigger.t1Date, null);
-  assert.equal(result.model, "tomorrow_momentum");
-  assert.ok(result.score >= 72);
-  assert.deepEqual(result.scoreMaximums, {
-    baseQuality: 25,
-    trendRelativeStrength: 15,
-    t0Impulse: 30,
-    t1Hold: 0,
-    volumeBehavior: 20,
-    executionRisk: 10,
-  });
-  assert.equal(result.metrics.relativeStrength20d, null);
-  assert.ok(result.trigger.t0VolumeRatio >= 1.5);
-  assert.ok(result.metrics.volumeRatio50d >= 1.5);
-  assert.match(result.levels.noChaseAbove, /Do not chase/i);
+test("DCR is calculated as close position within the daily range", () => {
+  const daily = makeDaily(340);
+  const close = daily.at(-1).close;
+  daily.at(-1).low = close - 15;
+  daily.at(-1).high = close + 5;
+  daily.at(-1).open = close - 2;
+  const result = run("DCRTEST", daily);
+  assert.ok("readinessScore" in result, result.reason);
+  assert.equal(result.metrics.dcr, 75);
+  assert.ok(result.evidence.some((item) => item.includes("DCR = (close − low) / (high − low) × 100")));
 });
 
-test("tomorrow mode rejects a breakout without institutional-grade volume", () => {
-  const daily = addBreakoutAndContinuation(makeDaily(319), "t0");
-  daily.at(-1).volume = 4_200_000;
-  const intraday = makeIntraday(420, daily.at(-2).time);
-  const result = analyzeCandidate({
-    symbol: "THINVOL", dailySeries: seriesFromBars("THINVOL", daily),
-    intradaySeries: seriesFromBars("THINVOL", intraday), benchmarkDaily: [],
-    strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000),
-  });
-  assert.ok("reason" in result);
-  assert.match(result.reason, /minimum is 1\.50x/i);
+test("proprietary and external fields remain unknown rather than fabricated failures", () => {
+  const result = run("UNKNOWN", makeDaily(340));
+  assert.ok("readinessScore" in result, result.reason);
+  assert.ok(result.unavailable.some((item) => item.includes("proprietary Pro-Setups")));
+  assert.ok(result.sharedChecks.some((rule) => rule.id === "shared_sector" && rule.status === "unknown"));
+  assert.ok(result.families.flatMap((family) => family.checks).some((rule) => rule.id === "rs_rating" && rule.status === "unknown"));
+  assert.ok(result.reasons.some((reason) => reason.includes("This is not an RS Rating")));
 });
 
-test("the next trading bar is T1 and its continuation audit is scored", () => {
-  const daily = addBreakoutAndContinuation(makeDaily(318));
-  const intraday = makeIntraday(420, daily.at(-2).time);
-  const result = analyzeCandidate({
-    symbol: "CONTINUE", dailySeries: seriesFromBars("CONTINUE", daily),
-    intradaySeries: seriesFromBars("CONTINUE", intraday), benchmarkDaily: makeDaily(320),
-    strategy: "positional", now: new Date((daily.at(-1).time + 86_400) * 1000),
-  });
-  assert.ok("score" in result);
-  assert.equal(result.state, "t1_continuation");
-  assert.equal(result.trigger.t1Date, new Date(daily.at(-1).time * 1000).toISOString().slice(0, 10));
-  assert.ok(result.triggerScore > 0);
-  assert.ok(result.scoreMaximums.t1Hold > 0);
+test("earnings gap family cannot qualify without verified event attribution", () => {
+  const daily = makeDaily(340);
+  const baseline = daily.slice(-50).reduce((sum, bar) => sum + bar.volume, 0) / 50;
+  const preGap = daily.at(-3);
+  const gap = daily.at(-2);
+  gap.open = preGap.close * 1.06;
+  gap.low = preGap.close * 1.055;
+  gap.high = preGap.close * 1.12;
+  gap.close = preGap.close * 1.115;
+  gap.volume = baseline * 3;
+  daily.at(-1).open = gap.close * 0.995;
+  daily.at(-1).low = gap.low * 1.01;
+  daily.at(-1).high = gap.high * 0.995;
+  daily.at(-1).close = gap.close * 1.002;
+  daily.at(-1).volume = baseline * 0.65;
+  const result = run("PEGPROXY", daily, "positional");
+  assert.ok("readinessScore" in result, result.reason);
+  const peg = result.families.find((family) => family.id === "earnings_gap_pause");
+  assert.equal(peg.checks.find((rule) => rule.id === "peg_earnings").status, "unknown");
+  assert.equal(peg.status, "missing_evidence");
 });
 
-test("T1 below the T0 low is hard-rejected before scoring", () => {
-  const daily = addBreakoutAndContinuation(makeDaily(318), "failed");
+test("bad identity and incomplete history fail before family scoring", () => {
+  const daily = makeDaily(340);
   const intraday = makeIntraday(420, daily.at(-2).time);
-  const result = analyzeCandidate({
-    symbol: "FAILT1", dailySeries: seriesFromBars("FAILT1", daily),
-    intradaySeries: seriesFromBars("FAILT1", intraday), benchmarkDaily: makeDaily(320),
-    strategy: "positional", now: new Date((daily.at(-1).time + 86_400) * 1000),
-  });
-  assert.ok("reason" in result);
-  assert.match(result.reason, /hard rejection.*below T0 low/i);
-});
-
-test("bad identity and incomplete history are rejected before scoring", () => {
-  const daily = makeDaily(320);
-  const intraday = makeIntraday(420, daily.at(-2).time);
-  const common = { intradaySeries: seriesFromBars("TESTCO", intraday), benchmarkDaily: makeDaily(320), strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000) };
-  const mismatch = analyzeCandidate({ ...common, symbol: "TESTCO", dailySeries: { ...seriesFromBars("OTHER", daily) } });
+  const benchmark = makeDaily(340, 0.1);
+  const mismatch = analyzeCandidate({ symbol: "TESTCO", dailySeries: seriesFromBars("OTHER", daily), intradaySeries: seriesFromBars("TESTCO", intraday), benchmarkDaily: benchmark, strategy: "swing", now: new Date((daily.at(-1).time + 86_400) * 1000) });
   assert.match(mismatch.reason, /identity mismatch/i);
   const short = makeDaily(40);
-  const incomplete = analyzeCandidate({ ...common, symbol: "TESTCO", dailySeries: seriesFromBars("TESTCO", short), now: new Date((short.at(-1).time + 86_400) * 1000) });
+  const incomplete = analyzeCandidate({ symbol: "TESTCO", dailySeries: seriesFromBars("TESTCO", short), intradaySeries: seriesFromBars("TESTCO", intraday), benchmarkDaily: benchmark, strategy: "swing", now: new Date((short.at(-1).time + 86_400) * 1000) });
   assert.match(incomplete.reason, /at least 220/i);
 });

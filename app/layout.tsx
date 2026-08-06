@@ -5,16 +5,15 @@ import "./globals.css";
 const archivo = Archivo({ variable: "--font-sans", subsets: ["latin"] });
 const fraunces = Fraunces({ variable: "--font-display", subsets: ["latin"], style: ["normal", "italic"] });
 const mono = DM_Mono({ variable: "--font-mono", subsets: ["latin"], weight: ["400", "500"] });
-
 const themeScript = `(function(){try{var saved=localStorage.getItem('signaldesk-theme');var theme=saved==='dark'||saved==='light'?saved:(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=theme;}catch(e){document.documentElement.dataset.theme='light';}})();`;
 
 export const metadata: Metadata = {
-  title: "SignalDesk — TradingView Watchlist Analyzer",
-  description: "Verify a TradingView watchlist and rank NSE technical setups across 15-minute, daily and weekly structure.",
+  title: "SignalDesk — Bible-Rule TradingView Watchlist Analyzer",
+  description: "Verify a TradingView watchlist and classify NSE setups across 15-minute, daily and weekly structure.",
   icons: { icon: "/favicon.svg", shortcut: "/favicon.svg" },
   openGraph: {
-    title: "SignalDesk — From watchlist to clean shortlist",
-    description: "A fail-closed NSE technical screener with transparent ranking reasons.",
+    title: "SignalDesk — Family-specific setup classification",
+    description: "A fail-closed NSE research screener with complete pass, fail and unknown rule audits.",
     images: ["/og.png"],
   },
 };

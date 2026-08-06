@@ -158,3 +158,79 @@ html[data-theme="dark"] .evidence-box { background: #182641; }
 @media (max-width: 700px) {
   .theme-toggle { min-width: 42px; padding: 0 10px; }.theme-toggle b { display: none; }.nav-link { display: none; }.indicator-strip { grid-template-columns: 1fr; }.headline-scores > div, .audit-grid > section { padding: 18px; }
 }
+
+/* Bible model V4 */
+.bible-head { grid-template-columns: 44px minmax(260px, 1fr) auto 130px; }
+.match-score { align-self: stretch; border-left: 1px solid var(--line); padding-left: 22px; display: flex; flex-direction: column; justify-content: center; text-align: right; }
+.match-score strong { color: var(--coral-dark); font: 650 32px var(--font-display), serif; line-height: 1; }
+.match-score span { color: var(--ink); font-size: 12px; font-weight: 700; }
+.match-score small { color: var(--muted); font-size: 10px; margin-top: 3px; }
+.bible-summary { display: grid; grid-template-columns: 1.25fr .8fr 1fr; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--paper); }
+.bible-summary > div { padding: 20px 28px; }
+.bible-summary > div + div { border-left: 1px solid var(--line); }
+.bible-summary span { color: var(--muted); font: 600 11px var(--font-mono), monospace; text-transform: uppercase; letter-spacing: .06em; }
+.bible-summary strong { display: block; margin-top: 6px; font: 650 20px var(--font-display), serif; }
+.bible-summary p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.bible-result-grid { grid-template-columns: 1.15fr 1fr; }
+.bible-result-grid .trade-plan { border-left: 1px solid var(--line); }
+.bible-audit > summary { font-size: 14px; padding-block: 17px; }
+.audit-intro { padding: 22px 28px; border-bottom: 1px solid var(--line); background: var(--paper-2); }
+.audit-intro strong { font-size: 14px; }
+.audit-intro p { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
+.rule-section, .family-ladder, .shared-audit { padding: 24px 28px; border-bottom: 1px solid var(--line); }
+.rule-section h4, .family-ladder h4, .shared-audit h4 { margin: 0 0 14px; text-transform: capitalize; font-size: 15px; }
+.rule-row { display: grid; grid-template-columns: 82px 1.1fr 1fr 170px; gap: 14px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line); }
+.rule-row:first-of-type { border-top: 0; }
+.rule-row .rule-state { width: fit-content; min-width: 64px; padding: 4px 7px; text-align: center; border: 1px solid currentColor; border-radius: 999px; font: 700 10px var(--font-mono), monospace; }
+.rule-pass .rule-state { color: #1f8a70; background: #e8f7f2; }
+.rule-fail .rule-state { color: #c44a3b; background: #fff0ed; }
+.rule-unknown .rule-state { color: #8a6a27; background: #fff7df; }
+.rule-row strong { font-size: 13px; }
+.rule-row p { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.rule-row > div:nth-child(3) > span { color: var(--muted); font: 650 10px var(--font-mono), monospace; text-transform: uppercase; }
+.rule-row small { color: var(--muted); font-size: 10px; line-height: 1.45; }
+.family-row { display: grid; grid-template-columns: minmax(230px, 1fr) 150px 110px 110px; align-items: center; gap: 16px; padding: 13px 14px; border-top: 1px solid var(--line); }
+.family-row.primary-family { border: 1px solid var(--blue); background: #edf3ff; margin-bottom: 6px; }
+.family-row > div:first-child strong { display: block; font-size: 13px; }
+.family-row > div:first-child span, .family-score span, .family-completeness span { color: var(--muted); font-size: 10px; }
+.family-status { width: fit-content; padding: 4px 7px; border: 1px solid var(--line); border-radius: 999px; text-transform: uppercase; font: 650 9px var(--font-mono), monospace; }
+.family-qualified .family-status, .family-qualified.state-badge { color: #217c67; border-color: #4fb99f; background: #e6f7f2; }
+.family-watch .family-status, .family-watch.state-badge { color: #315cbb; border-color: #7896e6; background: #edf2ff; }
+.family-missing_evidence .family-status, .family-missing_evidence.state-badge { color: #80611e; border-color: #d6ad4d; background: #fff7df; }
+.family-rejected .family-status, .family-rejected.state-badge { color: #aa4034; border-color: #d7786b; background: #fff0ed; }
+.family-score strong, .family-completeness strong { display: block; font: 650 17px var(--font-display), serif; }
+.bible-indicators { grid-template-columns: repeat(3, 1fr); }
+.bible-indicators > div { min-width: 0; }
+.bible-indicators strong { overflow-wrap: anywhere; }
+.evidence-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 0 28px 18px; }
+.evidence-columns .evidence-box { margin: 0; }
+.unknown-box { padding: 14px; border-left: 3px solid #d5aa48; background: #fff7df; }
+.unknown-box > strong { font-size: 13px; }
+.unknown-box ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+html[data-theme="dark"] .family-row.primary-family { background: #172846; }
+html[data-theme="dark"] .rule-pass .rule-state, html[data-theme="dark"] .family-qualified .family-status, html[data-theme="dark"] .family-qualified.state-badge { background: #16352d; color: #9fe0ce; }
+html[data-theme="dark"] .rule-fail .rule-state, html[data-theme="dark"] .family-rejected .family-status, html[data-theme="dark"] .family-rejected.state-badge { background: #351e20; color: #f3aaa1; }
+html[data-theme="dark"] .rule-unknown .rule-state, html[data-theme="dark"] .family-missing_evidence .family-status, html[data-theme="dark"] .family-missing_evidence.state-badge, html[data-theme="dark"] .unknown-box { background: #342c18; color: #edd18f; }
+html[data-theme="dark"] .family-watch .family-status, html[data-theme="dark"] .family-watch.state-badge { background: #1c2946; color: #afc4ff; }
+
+@media (max-width: 850px) {
+  .bible-summary { grid-template-columns: 1fr; }
+  .bible-summary > div + div { border-left: 0; border-top: 1px solid var(--line); }
+  .bible-result-grid { grid-template-columns: 1fr; }
+  .bible-result-grid .trade-plan { border-left: 0; border-top: 1px solid var(--line); }
+  .rule-row { grid-template-columns: 76px 1fr; }
+  .rule-row > div:nth-child(3), .rule-row > small { grid-column: 2; }
+  .family-row { grid-template-columns: 1fr 130px; }
+  .bible-indicators { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 700px) {
+  .bible-head { grid-template-columns: 38px 1fr; }
+  .price-block { grid-column: 2; }
+  .match-score { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); padding: 14px 0 0; text-align: left; }
+  .rule-section, .family-ladder, .shared-audit { padding: 18px; }
+  .rule-row { grid-template-columns: 1fr; }
+  .rule-row > div:nth-child(3), .rule-row > small { grid-column: auto; }
+  .family-row { grid-template-columns: 1fr; gap: 6px; }
+  .bible-indicators, .evidence-columns { grid-template-columns: 1fr; }
+  .evidence-columns { padding-inline: 18px; }
+}
