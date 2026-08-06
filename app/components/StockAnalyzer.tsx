@@ -21,6 +21,8 @@ type AnalyzeResponse = {
 };
 
 type UploadedImage = { file: File; url: string };
+type InputMode = "tickers" | "charts";
+type ChartPair = { id: number; symbol: string; daily: UploadedImage | null; weekly: UploadedImage | null };
 const EMA_PERIODS = [5, 10, 20, 50, 100, 150, 200];
 const STOP_WORDS = new Set([
   "SYMBOL", "CHANGE", "CHG", "PRICE", "VOLUME", "VOL", "WATCHLIST", "ALERT", "CLOSE",
@@ -121,8 +123,8 @@ function ResultCard({ result, rank }: { result: CandidateResult; rank: number })
 
       <div className="bible-summary">
         <div><span>Best valid family</span><strong>{result.topFamily.name}</strong><p>{result.topFamily.summary}</p></div>
-        <div><span>Data completeness</span><strong>{result.topFamily.completeness}%</strong><p>{result.topFamily.knownWeight} of {result.topFamily.totalWeight} weighted evidence units were reproducible.</p></div>
-        <div><span>Current action state</span><strong>{result.topFamily.status === "qualified" ? "Trigger qualified" : result.topFamily.status === "watch" ? "Wait for trigger" : "Verify missing data"}</strong><p>No family is allowed to borrow points from a different setup.</p></div>
+        <div><span>Technical acceptance</span><strong>{result.funnel.technicalPasses}/{result.funnel.technicalTotal}</strong><p>{result.funnel.bucket.replaceAll("_", " ")} · manage against {result.funnel.managementMa}</p></div>
+        <div><span>Current action state</span><strong>{result.topFamily.status === "qualified" ? "Trigger qualified" : result.topFamily.status === "watch" ? "Wait for trigger" : "Verify missing data"}</strong><p>{result.funnel.reason}</p></div>
       </div>
 
       <div className="result-grid bible-result-grid">
@@ -153,6 +155,10 @@ function ResultCard({ result, rank }: { result: CandidateResult; rank: number })
           <div><span>DCR / ADX / ATR</span><strong>{metric(result.metrics.dcr, "%")} / {metric(result.metrics.adx14)} / {metric(result.metrics.atrPct, "%")}</strong></div>
           <div><span>U/D 21d / Volume 20d / 50d</span><strong>{metric(result.metrics.upDownVolumeRatio21d, "x")} / {metric(result.metrics.volumeRatio20d, "x")} / {metric(result.metrics.volumeRatio50d, "x")}</strong></div>
           <div><span>RS line excess 20d / 63d</span><strong>{metric(result.metrics.relativeStrength20d, "pp")} / {metric(result.metrics.relativeStrength63d, "pp")}</strong></div>
+          <div><span>Outperformance proxy 21d / 50d</span><strong>{metric(result.metrics.outperformance21d, "pp")} / {metric(result.metrics.outperformance50d, "pp")} · {result.metrics.outperformanceProxyState}</strong></div>
+          <div><span>50d turnover / below 52w high</span><strong>₹{metric(result.metrics.averageTurnoverCrore50d, " cr")} / {metric(result.metrics.percentBelow52WeekHigh, "%")}</strong></div>
+          <div><span>%B / inside bars D-W / damage</span><strong>{metric(result.metrics.bollingerPctB)} / {result.metrics.insideBarCount}-{result.metrics.weeklyInsideBarCount} / {result.metrics.damageEvent ? "yes" : "no"}</strong></div>
+          <div><span>Demand gaps (63d)</span><strong>{result.metrics.demandGapCount63d} · evidence only, never chase</strong></div>
           <div><span>Distance EMA10 / 20 / 50</span><strong>{metric(result.metrics.distance10EmaPct, "%")} / {metric(result.metrics.distance20EmaPct, "%")} / {metric(result.metrics.distance50EmaPct, "%")}</strong></div>
           <div><span>EMA squeeze / duration</span><strong>{metric(result.metrics.emaSqueezeAtr, " ATR")} · P{metric(result.metrics.emaSqueezePercentile)} · {result.metrics.emaSqueezeDuration} bars</strong></div>
           <div><span>TTM / Bollinger gap</span><strong>{result.metrics.ttmSqueeze === null ? "unknown" : result.metrics.ttmSqueeze ? "active" : "inactive"} / {metric(result.metrics.bollingerGapPct, "%")}</strong></div>
@@ -176,7 +182,10 @@ function ResultCard({ result, rank }: { result: CandidateResult; rank: number })
 
 export function StockAnalyzer() {
   const inputRef = useRef<HTMLInputElement>(null);
+  const nextPairId = useRef(2);
+  const [inputMode, setInputMode] = useState<InputMode>("tickers");
   const [images, setImages] = useState<UploadedImage[]>([]);
+  const [chartPairs, setChartPairs] = useState<ChartPair[]>([{ id: 1, symbol: "", daily: null, weekly: null }]);
   const [symbolsText, setSymbolsText] = useState("");
   const [rawOcr, setRawOcr] = useState("");
   const [validated, setValidated] = useState<ValidationResponse | null>(null);
@@ -189,6 +198,7 @@ export function StockAnalyzer() {
   const [generatedAt, setGeneratedAt] = useState("");
   const [error, setError] = useState("");
   const parsedSymbols = useMemo(() => parseSymbolInput(symbolsText), [symbolsText]);
+  const completeChartPairs = chartPairs.filter((pair) => pair.symbol.trim() && pair.daily && pair.weekly).length;
 
   function resetAfterEdit() {
     setValidated(null);
@@ -203,6 +213,23 @@ export function StockAnalyzer() {
     if (!accepted.length) return;
     setImages((current) => [...current, ...accepted.map((file) => ({ file, url: URL.createObjectURL(file) }))].slice(0, 12));
     resetAfterEdit();
+  }
+
+  function setChartImage(id: number, timeframe: "daily" | "weekly", file?: File) {
+    if (!file || !file.type.startsWith("image/")) return;
+    setChartPairs((current) => current.map((pair) => pair.id === id
+      ? { ...pair, [timeframe]: { file, url: URL.createObjectURL(file) } }
+      : pair));
+  }
+
+  function addChartPair() {
+    setChartPairs((current) => [...current, { id: nextPairId.current++, symbol: "", daily: null, weekly: null }]);
+  }
+
+  function removeChartPair(id: number) {
+    setChartPairs((current) => current.length === 1
+      ? [{ id: current[0].id, symbol: "", daily: null, weekly: null }]
+      : current.filter((pair) => pair.id !== id));
   }
 
   async function runOcr() {
@@ -267,7 +294,11 @@ export function StockAnalyzer() {
     }
     try {
       await Promise.all(Array.from({ length: Math.min(2, batches.length) }, () => worker()));
-      setResults(allCandidates.sort((a, b) => (b.rankTier - a.rankTier) || (b.readinessScore - a.readinessScore)).slice(0, 5));
+      setResults(allCandidates.sort((a, b) => (b.rankTier - a.rankTier)
+        || (b.funnel.technicalPasses - a.funnel.technicalPasses)
+        || (b.readinessScore - a.readinessScore)
+        || ((b.metrics.outperformance21d ?? -999) - (a.metrics.outperformance21d ?? -999))
+        || ((b.metrics.averageTurnoverCrore50d ?? 0) - (a.metrics.averageTurnoverCrore50d ?? 0))).slice(0, 10));
       setRejected(allRejected.sort((a, b) => a.symbol.localeCompare(b.symbol)));
       setGeneratedAt(firstGeneratedAt || new Date().toISOString());
       if (!allCandidates.length) setError("No stock retained a structurally viable Bible-defined setup family. The model did not force a shortlist.");
@@ -279,24 +310,32 @@ export function StockAnalyzer() {
     <main>
       <nav className="topbar"><a className="brand" href="#top" aria-label="SignalDesk home"><span className="brand-mark"><i /><i /><i /></span><span>SignalDesk</span></a><div className="nav-status"><span className="live-dot" /> Bible-rule NSE screener</div><a className="nav-link" href="#methodology">Methodology</a><ThemeToggle /></nav>
       <header className="hero" id="top">
-        <div className="hero-copy"><span className="kicker">SCREEN · VERIFY · CLASSIFY</span><h1>One watchlist. <em>Sixteen setup engines.</em></h1><p>Read 100–200 TradingView tickers, verify every symbol, and classify each stock under the exact setup family it actually fits—without mixing incompatible rules.</p><div className="hero-points"><span><b>01</b> No silent OCR guesses</span><span><b>02</b> Family-specific gates</span><span><b>03</b> Pass · fail · unknown</span></div></div>
-        <div className="hero-card" aria-label="Analysis pipeline"><span className="mini-label">BIBLE MODEL · V4</span><div className="pipeline-row"><b>Shared gates</b><span>→</span><b>Setup family</b><span>→</span><b>Trigger</b></div><div className="pipeline-chart"><span style={{ height: "42%" }} /><span style={{ height: "55%" }} /><span style={{ height: "49%" }} /><span style={{ height: "74%" }} /><span style={{ height: "67%" }} /><span style={{ height: "91%" }} /></div><div className="pipeline-score"><div><strong>0–5</strong><span>research candidates</span></div><p>No generic blended score<br />No forced shortlist</p></div></div>
+        <div className="hero-copy"><span className="kicker">SCREEN · VERIFY · CLASSIFY</span><h1>One watchlist. <em>Seventeen setup engines.</em></h1><p>Read 100–200 TradingView tickers, apply the three-Bible technical funnel, and surface up to 10 reproducible research candidates with reasons—without mixing incompatible rules.</p><div className="hero-points"><span><b>01</b> No silent OCR guesses</span><span><b>02</b> Nine-test acceptance</span><span><b>03</b> Pass · fail · unknown</span></div></div>
+        <div className="hero-card" aria-label="Analysis pipeline"><span className="mini-label">TRIPLE-BIBLE MODEL · V4.1</span><div className="pipeline-row"><b>Technical funnel</b><span>→</span><b>Setup family</b><span>→</span><b>Trigger</b></div><div className="pipeline-chart"><span style={{ height: "42%" }} /><span style={{ height: "55%" }} /><span style={{ height: "49%" }} /><span style={{ height: "74%" }} /><span style={{ height: "67%" }} /><span style={{ height: "91%" }} /></div><div className="pipeline-score"><div><strong>0–10</strong><span>research candidates</span></div><p>Buyer Urgency included<br />No generic blended score<br />No forced shortlist</p></div></div>
       </header>
 
       <section className="workspace" aria-label="Stock screening workspace">
-        <div className="step-rail"><span className="active">1</span><i /><span className={validated ? "active" : ""}>2</span><i /><span className={results.length ? "active" : ""}>3</span></div>
-        <div className="workflow-grid">
+        <div className="input-mode" role="tablist" aria-label="Choose stock input format"><button type="button" role="tab" aria-selected={inputMode === "tickers"} className={inputMode === "tickers" ? "selected" : ""} onClick={() => setInputMode("tickers")}><strong>Bulk ticker list</strong><span>Paste symbols or extract a TradingView watchlist</span></button><button type="button" role="tab" aria-selected={inputMode === "charts"} className={inputMode === "charts" ? "selected" : ""} onClick={() => setInputMode("charts")}><strong>Daily + weekly chart images</strong><span>Pair both timeframes for each stock</span></button></div>
+        {inputMode === "tickers" ? <>
+          <div className="step-rail"><span className="active">1</span><i /><span className={validated ? "active" : ""}>2</span><i /><span className={results.length ? "active" : ""}>3</span></div>
+          <div className="workflow-grid">
           <section className="panel upload-panel"><div className="panel-title"><span>01</span><div><h2>Add screenshots</h2><p>PNG, JPG or WEBP · up to 12 images</p></div></div><div className={`dropzone ${images.length ? "has-files" : ""}`} onClick={() => inputRef.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); addFiles([...event.dataTransfer.files]); }}><input ref={inputRef} type="file" accept="image/*" multiple hidden onChange={(event) => addFiles([...(event.target.files ?? [])])} /><div className="upload-icon">↑</div><strong>Drop watchlist screenshots</strong><span>or click to browse</span></div>{images.length > 0 && <div className="thumbs">{images.map((image, index) => <div key={`${image.file.name}-${index}`}><Image unoptimized fill sizes="62px" src={image.url} alt={`Watchlist upload ${index + 1}`} /><button onClick={() => setImages((current) => current.filter((_, item) => item !== index))} aria-label={`Remove image ${index + 1}`}>×</button></div>)}</div>}<button className="button secondary" onClick={runOcr} disabled={!images.length || stage !== "idle"}>{stage === "ocr" ? `Reading screenshots · ${progress}%` : "Read tickers from images"}</button><p className="privacy-note"><span>●</span> Images are processed in your browser and are not uploaded to our server.</p></section>
           <section className="panel confirm-panel"><div className="panel-title"><span>02</span><div><h2>Verify the list</h2><p>One symbol per line · NSE equities</p></div></div><textarea value={symbolsText} onChange={(event) => { setSymbolsText(event.target.value); resetAfterEdit(); }} placeholder={"ACMESOLAR\nAEROFLEX\nRELIANCE\nHDFCBANK"} aria-label="Ticker symbols" /><div className="list-meta"><span>{parsedSymbols.length} candidates</span><button type="button" onClick={() => setSymbolsText("")}>Clear</button></div><button className="button outline" onClick={validateSymbols} disabled={!parsedSymbols.length || stage !== "idle"}>{stage === "validate" ? "Checking symbol identities…" : "Validate against NSE"}</button>{validated && <div className="validation-box"><div><span className="check">✓</span><strong>{validated.valid.length} verified</strong><small>{validated.source}</small></div>{validated.invalid.length > 0 && <div className="invalid-list"><b>{validated.invalid.length} unverified OCR tokens</b>{validated.invalid.map((symbol) => <p key={symbol}><span>{symbol}</span>{validated.suggestions?.[symbol]?.length ? <span className="suggestions">Did you mean {validated.suggestions[symbol].map((suggestion) => <button key={suggestion} type="button" onClick={() => applySuggestion(symbol, suggestion)}>{suggestion}</button>)}</span> : <small>No close NSE match</small>}</p>)}</div>}{validated.warning && <p className="warning">{validated.warning}</p>}</div>}{validated?.valid.length ? <label className="confirm-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I checked the verified symbols. Analyze exactly this list.</span></label> : null}</section>
-          <section className="panel run-panel"><div className="panel-title"><span>03</span><div><h2>Set the holding lens</h2><p>Only applicable setup families are evaluated</p></div></div><div className="strategy-switch"><button className={strategy === "swing" ? "selected" : ""} onClick={() => setStrategy("swing")}><strong>Swing</strong><span>1–10 sessions · trigger focused</span></button><button className={strategy === "positional" ? "selected" : ""} onClick={() => setStrategy("positional")}><strong>Positional</strong><span>2–8 weeks · structure focused</span></button></div><div className="gates"><div><span className={validated?.valid.length ? "gate-ok" : ""}>{validated?.valid.length ? "✓" : "○"}</span> Symbols validated</div><div><span className={confirmed ? "gate-ok" : ""}>{confirmed ? "✓" : "○"}</span> Human confirmation</div><div><span>✓</span> Nifty 500 + completed-candle gates</div></div><button className="button primary" onClick={analyze} disabled={!confirmed || !validated?.valid.length || stage !== "idle"}>{stage === "analyze" ? `Analyzing · ${progress}%` : `Classify and rank up to 5 from ${validated?.valid.length ?? 0}`}</button><p className="run-note">This is a research-candidate funnel, not a return prediction or buy recommendation.</p></section>
-        </div>
+          <section className="panel run-panel"><div className="panel-title"><span>03</span><div><h2>Set the holding lens</h2><p>Only applicable setup families are evaluated</p></div></div><div className="strategy-switch"><button className={strategy === "swing" ? "selected" : ""} onClick={() => setStrategy("swing")}><strong>Swing</strong><span>1–10 sessions · trigger focused</span></button><button className={strategy === "positional" ? "selected" : ""} onClick={() => setStrategy("positional")}><strong>Positional</strong><span>2–8 weeks · structure focused</span></button></div><div className="gates"><div><span className={validated?.valid.length ? "gate-ok" : ""}>{validated?.valid.length ? "✓" : "○"}</span> Symbols validated</div><div><span className={confirmed ? "gate-ok" : ""}>{confirmed ? "✓" : "○"}</span> Human confirmation</div><div><span>✓</span> Nifty 500 + completed-candle gates</div></div><button className="button primary" onClick={analyze} disabled={!confirmed || !validated?.valid.length || stage !== "idle"}>{stage === "analyze" ? `Analyzing · ${progress}%` : `Classify and rank up to 10 from ${validated?.valid.length ?? 0}`}</button><p className="run-note">This is a research-candidate funnel, not a return prediction or buy recommendation.</p></section>
+          </div>
+        </> : <section className="chart-intake" aria-label="Daily and weekly chart-image intake">
+          <div className="chart-intake-head"><div><span className="kicker">PAIRED CHART INTAKE</span><h2>One stock, two timeframes.</h2><p>Add the ticker plus its Daily and Weekly TradingView charts. The intake is ready now; automated chart interpretation stays off until your chart-reading rules are encoded.</p></div><div><strong>{completeChartPairs}</strong><span>complete pairs</span></div></div>
+          <div className="chart-pairs">{chartPairs.map((pair, index) => <article className="chart-pair" key={pair.id}><div className="chart-pair-title"><span>{String(index + 1).padStart(2, "0")}</span><label><small>NSE ticker</small><input value={pair.symbol} onChange={(event) => setChartPairs((current) => current.map((item) => item.id === pair.id ? { ...item, symbol: event.target.value.toUpperCase() } : item))} placeholder="RELIANCE" aria-label={`Ticker for chart pair ${index + 1}`} /></label><button type="button" onClick={() => removeChartPair(pair.id)} aria-label={`Remove chart pair ${index + 1}`}>×</button></div><div className="chart-upload-grid">{(["daily", "weekly"] as const).map((timeframe) => { const chart = pair[timeframe]; return <label className={`chart-drop ${chart ? "has-chart" : ""}`} key={timeframe}><input type="file" accept="image/*" hidden onChange={(event) => setChartImage(pair.id, timeframe, event.target.files?.[0])} />{chart ? <><Image unoptimized fill sizes="(max-width: 700px) 90vw, 420px" src={chart.url} alt={`${pair.symbol || "Stock"} ${timeframe} chart`} /><span>Replace {timeframe} chart</span></> : <><b>↑</b><strong>{timeframe === "daily" ? "Daily" : "Weekly"} chart</strong><span>Click to add PNG, JPG or WEBP</span></>}</label>; })}</div></article>)}</div>
+          <div className="chart-actions"><button type="button" className="button outline" onClick={addChartPair}>+ Add another stock</button><button type="button" className="button primary" disabled>{completeChartPairs} chart pair{completeChartPairs === 1 ? "" : "s"} ready · analysis activates after training</button></div>
+          <p className="privacy-note chart-note"><span>●</span> Chart images stay browser-local. They are not OCR-scored or uploaded, so the model cannot silently invent indicators before tomorrow’s chart-reading lesson.</p>
+        </section>}
         {error && <div className="error-banner" role="alert"><strong>Analysis note</strong><span>{error}</span></div>}
-        {rawOcr && <details className="ocr-audit"><summary>Inspect raw OCR text</summary><pre>{rawOcr}</pre></details>}
+        {inputMode === "tickers" && rawOcr && <details className="ocr-audit"><summary>Inspect raw OCR text</summary><pre>{rawOcr}</pre></details>}
       </section>
 
       {(results.length > 0 || rejected.length > 0) && <section className="results-section" id="results"><div className="section-heading"><div><span className="kicker">FAMILY-CLASSIFIED RESEARCH QUEUE</span><h2>{results.length ? `${results.length} strongest reproducible setup${results.length === 1 ? "" : "s"}.` : "No setup survived the gates."}</h2></div><p>{generatedAt ? `Generated ${new Date(generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST` : ""}<br />Qualified, watch, and missing-evidence states are deliberately separated.</p></div><div className="result-list">{results.map((result, index) => <ResultCard key={result.symbol} result={result} rank={index + 1} />)}</div>{rejected.length > 0 && <details className="rejection-log"><summary>{rejected.length} stocks excluded by reliability or all-family structural gates</summary><div>{rejected.map((item) => <p key={item.symbol}><strong>{item.symbol}</strong><span>{item.reason}</span></p>)}</div></details>}</section>}
 
-      <section className="methodology" id="methodology"><div className="section-heading"><div><span className="kicker">METHODOLOGY · V4 BIBLE MODEL</span><h2>Classification before scoring.</h2></div><p>Every score is the weighted rule match inside one setup family. It is never a probability of tomorrow’s return.</p></div><div className="method-grid"><article><span>01</span><h3>Integrity first</h3><p>Verified NSE identity, completed bars, EMA200 depth, 15-minute depth, Nifty 500 benchmark and non-zero volume must pass before family analysis.</p></article><article><span>02</span><h3>Regime and stage</h3><p>Nifty 500, Stage 2, rising EMA50, daily/weekly trend, GMMA proxy and RS-line context are kept distinct. Sector and breadth remain explicit unknowns without data.</p></article><article><span>03</span><h3>Sixteen families</h3><p>Breakout, 10/20/50-EMA pullbacks, momentum rest, 3WTC, HTF, TTM, IV pause, N/weekly flag, fake breakdown, reversals, support bounce and PEG pause.</p></article><article><span>04</span><h3>Exact thresholds</h3><p>U/D thresholds stay setup-specific. DCR remains contextual. DEMA means Daily EMA. RS line is never mislabeled as a proprietary RS Rating.</p></article><article><span>05</span><h3>Trigger and risk</h3><p>Structure, confirmation, execution and context are audited separately. Entry follows a completed trigger; invalidation is structural; position risk equals allocation × stop distance.</p></article></div><div className="reliability-card"><strong>Reliability contract</strong><p>Unknown proprietary indicators, participant identity, sector leadership, fundamentals, filings and event calendars are never invented or silently scored as failures. Historical examples teach rules; they never become live signals. The app may return zero qualified names. No technical process can guarantee an extraordinary move tomorrow.</p></div></section>
+      <section className="methodology" id="methodology"><div className="section-heading"><div><span className="kicker">METHODOLOGY · V4.1 TRIPLE-BIBLE MODEL</span><h2>Acceptance, then classification.</h2></div><p>Every score is the weighted rule match inside one setup family. It is never a probability of tomorrow’s return.</p></div><div className="method-grid"><article><span>01</span><h3>Integrity first</h3><p>Verified NSE identity, completed bars, EMA200 depth, 15-minute depth, Nifty 500 benchmark and non-zero volume must pass before setup analysis.</p></article><article><span>02</span><h3>Nine-test funnel</h3><p>50-day turnover, EMA50/200 trend, EMA50 slope, 52-week leadership distance, extension, damage, recognizable structure and logical stop produce the 7/9 acceptance gate.</p></article><article><span>03</span><h3>Seventeen families</h3><p>The sixteen original setup families remain separate. Buyer Urgency / MTAR adds impulse, base, higher lows, volume dry-up/expansion, IV proxy, MA hold and trigger logic.</p></article><article><span>04</span><h3>Outperformance proxy</h3><p>Transparent 21/50-day excess return versus Nifty 500 is labeled as a proxy. The protected modified Alpha formula, dots and colors are never reverse-engineered or fabricated.</p></article><article><span>05</span><h3>Trigger and risk</h3><p>Actionable, Extended Leader, Emerging Leader and Reject/Cooldown buckets remain distinct. Entry follows a completed trigger; the setup-speed EMA owns management.</p></article></div><div className="reliability-card"><strong>Reliability contract</strong><p>Unknown proprietary indicators, participant identity, sector leadership, fundamentals, filings and event calendars are never invented or silently scored as failures. Historical examples teach rules; they never become live signals. Chart-image analysis is deliberately disabled until its reading rules are supplied. The app may return zero qualified names. No technical process can guarantee an extraordinary move tomorrow.</p></div></section>
       <footer><div className="brand"><span className="brand-mark"><i /><i /><i /></span><span>SignalDesk</span></div><p>Public-equity research only. Not investment advice. Verify filings, events, liquidity, slippage and personal risk before trading.</p><a href="#top">Back to top ↑</a></footer>
     </main>
   );

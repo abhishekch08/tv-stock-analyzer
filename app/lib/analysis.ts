@@ -66,7 +66,8 @@ export type SetupFamilyId =
   | "reversal_50dema"
   | "support_bounce"
   | "end_pattern_squeeze_iv"
-  | "earnings_gap_pause";
+  | "earnings_gap_pause"
+  | "buyer_urgency";
 
 export type FamilyEvaluation = {
   id: SetupFamilyId;
@@ -94,6 +95,13 @@ export type CandidateResult = {
   topFamily: FamilyEvaluation;
   families: FamilyEvaluation[];
   sharedChecks: RuleCheck[];
+  funnel: {
+    technicalPasses: number;
+    technicalTotal: number;
+    bucket: "actionable" | "extended_leader" | "emerging_leader" | "reject_cooldown";
+    managementMa: "EMA10" | "EMA20" | "EMA50";
+    reason: string;
+  };
   asOf: string;
   price: number;
   changePct: number;
@@ -116,7 +124,17 @@ export type CandidateResult = {
     sessionVolumeRatio20d: number | null;
     relativeStrength20d: number | null;
     relativeStrength63d: number | null;
+    outperformance21d: number | null;
+    outperformance50d: number | null;
+    outperformanceProxyState: string;
     averageTurnoverCrore20d: number | null;
+    averageTurnoverCrore50d: number | null;
+    percentBelow52WeekHigh: number | null;
+    bollingerPctB: number | null;
+    insideBarCount: number;
+    weeklyInsideBarCount: number;
+    demandGapCount63d: number;
+    damageEvent: boolean;
     distance10EmaPct: number | null;
     distance20EmaPct: number | null;
     distance50EmaPct: number | null;
@@ -166,6 +184,7 @@ const GMMA_SHORT = [3, 5, 8, 10, 12, 15];
 const GMMA_LONG = [30, 35, 40, 45, 50, 60];
 const PDF = "PDF Bible";
 const MASTER = "Master Bible";
+const OUTPERFORM = "OutperformX/Buyer Urgency KB";
 
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const round = (value: number, digits = 2) => {
@@ -386,18 +405,22 @@ function squeezeStats(bars: Bar[], atr: Array<number | null>) {
 
 function ttmStats(bars: Bar[], atr: Array<number | null>) {
   const closes = bars.map((bar) => bar.close);
-  if (closes.length < 21) return { active: null, gapPct: null };
+  if (closes.length < 21) return { active: null, gapPct: null, percentB: null };
   const sample = closes.slice(-20);
   const mean = average(sample) as number;
   const deviation = stdev(sample) as number;
   const ema20 = computeEma(closes, 20).at(-1);
   const currentAtr = atr.at(-1);
-  if (!isNumber(ema20) || !isNumber(currentAtr)) return { active: null, gapPct: null };
+  if (!isNumber(ema20) || !isNumber(currentAtr)) return { active: null, gapPct: null, percentB: null };
   const bbUpper = mean + (2 * deviation);
   const bbLower = mean - (2 * deviation);
   const kcUpper = ema20 + (1.5 * currentAtr);
   const kcLower = ema20 - (1.5 * currentAtr);
-  return { active: bbUpper <= kcUpper && bbLower >= kcLower, gapPct: mean ? 100 * (bbUpper - bbLower) / mean : null };
+  return {
+    active: bbUpper <= kcUpper && bbLower >= kcLower,
+    gapPct: mean ? 100 * (bbUpper - bbLower) / mean : null,
+    percentB: bbUpper === bbLower ? null : 100 * (closes.at(-1)! - bbLower) / (bbUpper - bbLower),
+  };
 }
 
 function gmmaState(closes: number[]) {
@@ -417,6 +440,44 @@ function gmmaState(closes: number[]) {
 function relativeStrength(stock: Bar[], benchmark: Bar[], period: number) {
   if (stock.length <= period || benchmark.length <= period) return null;
   return pct(stock.at(-1)!.close, stock.at(-(period + 1))!.close) - pct(benchmark.at(-1)!.close, benchmark.at(-(period + 1))!.close);
+}
+
+function outperformanceProxyState(stock: Bar[], benchmark: Bar[]) {
+  if (stock.length < 85 || benchmark.length < 85) return "unknown";
+  const samples: number[] = [];
+  for (let offset = 0; offset < 42; offset += 1) {
+    const stockEnd = stock.length - 1 - offset;
+    const benchmarkEnd = benchmark.length - 1 - offset;
+    if (stockEnd < 21 || benchmarkEnd < 21) break;
+    samples.unshift(
+      pct(stock[stockEnd].close, stock[stockEnd - 21].close)
+      - pct(benchmark[benchmarkEnd].close, benchmark[benchmarkEnd - 21].close),
+    );
+  }
+  if (samples.length < 20) return "unknown";
+  const current21 = samples.at(-1)!;
+  const current50 = relativeStrength(stock, benchmark, 50);
+  let signChanges = 0;
+  for (let index = 1; index < samples.length; index += 1) {
+    if ((samples[index] >= 0) !== (samples[index - 1] >= 0)) signChanges += 1;
+  }
+  const positiveShare = samples.filter((value) => value > 0).length / samples.length;
+  const recentNegative = samples.slice(-10, -2).some((value) => value < 0);
+  if (signChanges >= 5) return "choppy proxy";
+  if (current21 > 0 && isNumber(current50) && current50 > 0 && recentNegative) return "healthy-reset/reclaim proxy";
+  if (current21 > 0 && isNumber(current50) && current50 > 0 && positiveShare >= 0.65) return "linear-leader proxy";
+  if (current21 > 0 && (!isNumber(current50) || current50 <= 0)) return "early-emerging proxy";
+  if (current21 <= 0 && isNumber(current50) && current50 > 0) return "short-term reset proxy";
+  return "underperforming proxy";
+}
+
+function countInsideBars(bars: Bar[], lookback = 5) {
+  const sample = bars.slice(-(lookback + 1));
+  let count = 0;
+  for (let index = 1; index < sample.length; index += 1) {
+    if (sample[index].high <= sample[index - 1].high && sample[index].low >= sample[index - 1].low) count += 1;
+  }
+  return count;
 }
 
 function sessionCompletedBars(bars: Bar[], meta: YahooSeries["meta"], now: Date) {
@@ -816,10 +877,93 @@ export function analyzeCandidate(input: AnalysisInput): CandidateResult | Reject
   const volume20 = last.volume / (average(daily.slice(-21, -1).map((bar) => bar.volume)) as number);
   const volume50 = last.volume / (average(daily.slice(-51, -1).map((bar) => bar.volume)) as number);
   const turnover = (average(daily.slice(-20).map((bar) => bar.close * bar.volume)) as number) / 10_000_000;
+  const turnover50 = ((average(daily.slice(-50).map((bar) => bar.volume)) as number) * last.close) / 10_000_000;
   const rs20 = relativeStrength(daily, benchmark, 20);
   const rs63 = relativeStrength(daily, benchmark, 63);
+  const outperformance21 = relativeStrength(daily, benchmark, 21);
+  const outperformance50 = relativeStrength(daily, benchmark, 50);
+  const outperformanceState = outperformanceProxyState(daily, benchmark);
+  const high52 = Math.max(...daily.slice(-252).map((bar) => bar.high));
+  const percentBelow52WeekHigh = high52 > 0 ? 100 * (high52 - last.close) / high52 : 100;
+  const dist20 = distancePct(last.close, ema["20"]);
+  const dist50 = distancePct(last.close, ema["50"]);
+  const oneMonthChange = pct(last.close, daily.at(-22)!.close);
+  const threeMonthChange = pct(last.close, daily.at(-64)!.close);
+  const atrPct = 100 * atr14 / last.close;
+  const extended = (isNumber(dist20) && dist20 > 15)
+    || (isNumber(dist50) && dist50 > 25)
+    || (isNumber(ttm.percentB) && ttm.percentB > 100 && oneMonthChange > 20)
+    || oneMonthChange >= 40;
+  const damageEvent = daily.slice(-10).some((bar, index, sample) => {
+    const originalIndex = daily.length - sample.length + index;
+    if (originalIndex <= 0) return false;
+    const previous = daily[originalIndex - 1];
+    const baseline = average(daily.slice(Math.max(0, originalIndex - 20), originalIndex).map((item) => item.volume));
+    const abnormalFall = pct(bar.close, previous.close) <= -8 && bar.close < bar.open;
+    const heavyVolume = isNumber(baseline) && baseline > 0 && bar.volume / baseline >= 1.2;
+    return abnormalFall && heavyVolume && dcr(bar) <= 35;
+  }) || (last.close < (ema["20"] ?? 0) && last.close < (ema["50"] ?? 0) && volume20 >= 1.5);
+  const insideBarCount = countInsideBars(daily, 5);
+  const weeklyInsideBarCount = countInsideBars(weekly, 5);
+  let demandGapCount63d = 0;
+  for (let index = daily.length - 63; index < daily.length; index += 1) {
+    if (index <= 20) continue;
+    const baseline = average(daily.slice(index - 20, index).map((bar) => bar.volume));
+    if (pct(daily[index].open, daily[index - 1].close) >= 3 && isNumber(baseline) && daily[index].volume / baseline >= 1.25 && dcr(daily[index]) >= 60) demandGapCount63d += 1;
+  }
+  const lastFive = daily.slice(-5);
+  const fiveDayHigh = Math.max(...lastFive.map((bar) => bar.high));
+  const fiveDayLow = Math.min(...lastFive.map((bar) => bar.low));
+  const fiveDayRangePct = 100 * (fiveDayHigh - fiveDayLow) / fiveDayHigh;
+  const recentHigherLow = Math.min(...daily.slice(-5).map((bar) => bar.low)) > Math.min(...daily.slice(-10, -5).map((bar) => bar.low));
+  const dryVolume = (average(daily.slice(-5).map((bar) => bar.volume)) as number) / (average(daily.slice(-20, -5).map((bar) => bar.volume)) as number);
+  const priorExplosiveMove = oneMonthChange >= 20 || threeMonthChange >= 30;
+  const recognizableStructure = (isNumber(squeeze.spreadAtr) && squeeze.spreadAtr <= 1.2)
+    || ttm.active === true || insideBarCount > 0 || weeklyInsideBarCount > 0
+    || (isNumber(dist20) && Math.abs(dist20) <= 3) || (isNumber(dist50) && Math.abs(dist50) <= 4);
   const iv = latestIvProxy(daily);
-  const families = makeFamilies({ strategy: input.strategy, daily, weekly, intraday, benchmark, ema, weeklyEma, intradayEma, atr: atr14, squeeze, ttm, dailyTrend, weeklyTrend, marketGate, stage2, rising20, rising50, newRising50, ud, volume20, volume50, rs20, rs63, iv }).sort(rankFamilies);
+  const levels = pivotLevels(daily, last.close, atr14);
+  const nearestSupport = levels.supports[0] ?? Math.min(...daily.slice(-20).map((bar) => bar.low));
+  const stopDistancePct = 100 * (last.close - nearestSupport) / last.close;
+  const technicalChecks: InternalCheck[] = [
+    check("funnel_turnover", "50-day average turnover", turnover50 >= 20, `₹${round(turnover50, 1)} crore`, "≥₹20 crore; ₹50–100 crore good; ≥₹100 crore preferred", `${OUTPERFORM} §§4.2–4.3`, "context", "hard", 1, 2),
+    check("funnel_above50", "Close above EMA50", isNumber(ema["50"]) ? last.close > ema["50"]! : null, `Close ${round(last.close)} / EMA50 ${round(ema["50"] ?? 0)}`, "Close > EMA50", `${OUTPERFORM} §§4.2–4.3`, "structure", "hard", 1, 2),
+    check("funnel_above200", "Close above EMA200", isNumber(ema["200"]) ? last.close > ema["200"]! : null, `Close ${round(last.close)} / EMA200 ${round(ema["200"] ?? 0)}`, "Close > EMA200", `${OUTPERFORM} §§4.2–4.3`, "structure", "hard", 1, 2),
+    check("funnel_rising50", "EMA50 flat or rising", rising50 || newRising50, rising50 ? "Rising" : newRising50 ? "Newly rising" : "Falling", "EMA50 flat/rising", `${OUTPERFORM} §§4.2–4.3`, "structure", "hard", 1, 2),
+    check("funnel_near_high", "Leadership territory", percentBelow52WeekHigh <= 25, `${round(percentBelow52WeekHigh, 1)}% below 52-week high`, "Within 20–25%; strongest within 10–15%", `${OUTPERFORM} §§4.2–4.3`, "context", "hard", 1, 2),
+    check("funnel_not_extended", "Not dangerously extended", !extended, `EMA20 ${round(dist20 ?? 0, 1)}%; EMA50 ${round(dist50 ?? 0, 1)}%; 21d ${round(oneMonthChange, 1)}%`, "Avoid >12–15% above EMA20, >20–25% above EMA50, or 40–50% without a base", `${OUTPERFORM} §§4.2–4.3`, "execution", "hard", 1, 2),
+    check("funnel_no_damage", "No recent technical damage", !damageEvent, damageEvent ? "Abnormal downside/volume damage detected" : "No damage proxy in latest 10 sessions", "No 8–10% abnormal fall, high-volume break, or EMA20/50 damage", `${OUTPERFORM} §§4.2–4.3`, "structure", "hard", 1, 2),
+    check("funnel_structure", "Recognizable setup structure", recognizableStructure, `5d range ${round(fiveDayRangePct, 1)}%; ${insideBarCount} daily / ${weeklyInsideBarCount} weekly inside bars`, "Tight base, squeeze, inside bar, mini-coil, or MA setup", `${OUTPERFORM} §§4.2–4.3`, "structure", "hard", 1, 2),
+    check("funnel_stop", "Logical structural stop", stopDistancePct > 0 && stopDistancePct <= 10, `${round(stopDistancePct, 1)}% to nearest mapped support`, "A recognizable support level with a manageable stop", `${OUTPERFORM} §§4.2–4.3`, "execution", "hard", 1, 2),
+  ];
+  const technicalPasses = technicalChecks.filter((item) => item.status === "pass").length;
+  const emergingLeader = newRising50 && last.close > (ema["50"] ?? Number.POSITIVE_INFINITY) && rising20 && technicalPasses >= 5;
+  if (turnover50 < 20) return { symbol, reason: `Liquidity gate failed: 50-day average volume × current price is ₹${round(turnover50, 1)} crore, below the conservative ₹20 crore hard floor.` };
+  if (damageEvent) return { symbol, reason: `Reject/Cooldown: technical damage proxy detected after a recent abnormal downside/volume event. A fresh base is required before re-entry into the ranking funnel.` };
+  if (technicalPasses < 7 && !emergingLeader) {
+    return { symbol, reason: `Technical acceptance failed (${technicalPasses}/9). At least 7/9 tests are required unless a newly emerging leader passes the separate transition rule.` };
+  }
+
+  const prior3High = Math.max(...daily.slice(-4, -1).map((bar) => bar.high));
+  const buyerUrgency = evaluateFamily("buyer_urgency", "Buyer Urgency / MTAR", "1–10 sessions / 2–8 weeks", [
+    check("bu_acceptance", "Nine-test technical acceptance", technicalPasses >= 7, `${technicalPasses}/9 passed`, "At least 7/9; 8–9 stronger", `${OUTPERFORM} §§4.2–4.3`, "context", "hard", 12, 2),
+    check("bu_trend", "Established or newly emerging uptrend", stage2 || emergingLeader, stage2 ? "Stage 2 proxy" : emergingLeader ? "Emerging-leader transition" : stageProxy, "Uptrend before the base; emerging leaders tracked separately", `${OUTPERFORM} §§5–7`, "structure", "hard", 10, 2),
+    check("bu_impulse", "Prior demand impulse", priorExplosiveMove, `21d ${round(oneMonthChange, 1)}%; 63d ${round(threeMonthChange, 1)}%`, "Transparent proxy: ≥20%/21d or ≥30%/63d", `${OUTPERFORM} §§5–7`, "context", "support", 7, 2),
+    check("bu_base", "Proper tight base / mini-coil", fiveDayRangePct <= Math.max(8, atrPct * 3) || insideBarCount > 0 || weeklyInsideBarCount > 0, `5d range ${round(fiveDayRangePct, 1)}%; inside bars D${insideBarCount}/W${weeklyInsideBarCount}`, "At least 4–5 daily bars or 2–3+ weekly bars; tight/inside preferred", `${OUTPERFORM} §§5–7`, "structure", "hard", 11, 2),
+    check("bu_higher_low", "Decreasing drawdown / higher low", recentHigherLow, recentHigherLow ? "Latest 5-session low is higher" : "No higher-low proxy", "Higher lows or decreasing drawdown", `${OUTPERFORM} §§5–7`, "structure", "support", 7, 2),
+    check("bu_dry_volume", "Supply dries during pause", dryVolume <= 0.9, `${round(dryVolume, 2)}x recent/prior volume`, "Down/pause volume contracts", `${OUTPERFORM} §§5–7`, "confirmation", "support", 8, 2),
+    check("bu_up_volume", "Demand dominates supply", isNumber(ud) ? ud > 1 : null, isNumber(ud) ? `${round(ud, 2)}x U/D` : "Unknown", "Up-volume expansion relative to down volume", `${OUTPERFORM} §§5–7`, "confirmation", "support", 7, 2),
+    check("bu_iv", "Institutional-volume event proxy", iv !== null, iv ? `${round(iv.ratio, 2)}x on ${isoDate(iv.bar.time)}; ${iv.daysAgo} days ago` : "No fresh IV proxy", "Abnormal participation followed by a constructive hold/pause", `${OUTPERFORM} §§5–7`, "confirmation", "support", 7, 2),
+    check("bu_iv_hold", "IV event hold / pause", iv ? iv.daysAgo >= 2 && last.close >= iv.bar.low && dryVolume <= 1 : null, iv ? `${iv.daysAgo} days since IV; close ${last.close >= iv.bar.low ? "holds" : "lost"} IV low; pause volume ${round(dryVolume, 2)}x` : "No IV event to test", "After an IV/upper-circuit event, wait 2–3 days, require lower volume and hold the event range", `${OUTPERFORM} §§6–8`, "confirmation", "support", 7, 2),
+    check("bu_gaps", "Repeated demand-gap evidence", demandGapCount63d >= 2, `${demandGapCount63d} qualifying gap-volume events in 63 sessions`, "Multiple constructive gaps/circuits are demand evidence, never a chase signal", `${OUTPERFORM} §§5–7`, "context", "support", 4, 2),
+    check("bu_ma_hold", "Fast/positional MA support", (isNumber(dist20) && dist20 >= -1 && dist20 <= 5) || (isNumber(dist50) && dist50 >= -1 && dist50 <= 5), `EMA20 ${round(dist20 ?? 0, 1)}%; EMA50 ${round(dist50 ?? 0, 1)}%`, "Tightness or reversal around EMA10/20/50 according to stock speed", `${OUTPERFORM} §§5–8`, "structure", "support", 7, 2),
+    check("bu_outperformance", "21/50-day outperformance proxy", isNumber(outperformance21) && isNumber(outperformance50) ? outperformance21 > 0 && outperformance50 > 0 : null, `${round(outperformance21 ?? 0, 1)}pp / ${round(outperformance50 ?? 0, 1)}pp; ${outperformanceState}`, "Both transparent excess-return windows positive", `${OUTPERFORM} §§2–3`, "confirmation", "support", 9, 2),
+    unavailableCheck("bu_exact_alpha", "Exact modified Alpha / OutperformX plot state", `${OUTPERFORM} §§2–3`, "support", 0),
+    unavailableCheck("bu_sector", "Sector leadership confirmation", `${OUTPERFORM} §§4–7`, "support", 0),
+    check("bu_trigger", "Price confirms urgency", last.close > prior3High && dcr(last) >= 60 && volume20 >= 1, `Close ${round(last.close)} / pivot ${round(prior3High)}; DCR ${round(dcr(last), 1)}%; volume ${round(volume20, 2)}x`, "Close above short pivot with DCR ≥60% and volume ≥1x", `${OUTPERFORM} §§7–8`, "confirmation", "trigger", 13, 2),
+  ], `Buy only after a completed close above ${round(prior3High)} with demand confirmation; do not anticipate inside the base.`, `Close below mapped support ${round(nearestSupport)} or failure of the setup's EMA support.`);
+
+  const families = [...makeFamilies({ strategy: input.strategy, daily, weekly, intraday, benchmark, ema, weeklyEma, intradayEma, atr: atr14, squeeze, ttm, dailyTrend, weeklyTrend, marketGate, stage2, rising20, rising50, newRising50, ud, volume20, volume50, rs20, rs63, iv }), buyerUrgency].sort(rankFamilies);
   const topFamily = families[0];
   if (!topFamily || topFamily.status === "rejected") {
     const failures = topFamily?.checks.filter((item) => item.kind === "hard" && item.status === "fail").slice(0, 3).map((item) => item.label).join(", ");
@@ -827,18 +971,26 @@ export function analyzeCandidate(input: AnalysisInput): CandidateResult | Reject
   }
 
   const sharedChecks: RuleCheck[] = [
+    ...technicalChecks,
     check("shared_market", "Market regime", marketGate, marketGate === null ? "Unknown" : marketGate ? "Constructive Nifty 500 proxy" : "Non-constructive Nifty 500 proxy", "Index/breadth context before aggression", `${MASTER} §4; ${PDF} §2.2`, "context", "support", 1),
-    check("shared_liquidity", "Rupee turnover context", turnover >= 1, `${round(turnover, 1)} crore average daily turnover (20d)`, "Contextual bands; no fabricated universal cutoff", `${MASTER} §§3.4, 6.5, 17.3`, "context", "support", 1, 2),
+    check("shared_liquidity", "Rupee turnover context", turnover >= 1, `${round(turnover, 1)} crore average daily turnover (20d)`, "Contextual 20d reference; the acceptance gate uses the 50d bands", `${MASTER} §§3.4, 6.5, 17.3; ${OUTPERFORM} §4.2`, "context", "support", 1, 2),
     unavailableCheck("shared_sector", "Sector/industry leadership", `${MASTER} §5`, "support", 1),
     unavailableCheck("shared_breadth", "Market breadth and India VIX", `${MASTER} §4`, "support", 1),
     unavailableCheck("shared_fundamental", "Catalyst, quarterly results and business quality", `${MASTER} §14; ${PDF} §§10–12`, "support", 1),
     unavailableCheck("shared_event_risk", "Upcoming earnings/corporate-event risk", `${MASTER} §§8.7, 14; ${PDF} §10`, "support", 1),
   ];
   const statusTier: Record<FamilyStatus, number> = { qualified: 3, watch: 2, missing_evidence: 1, rejected: 0 };
-  const classification = topFamily.status === "qualified" ? "OHLCV trigger qualified — external checks pending"
+  const bucket: CandidateResult["funnel"]["bucket"] = damageEvent ? "reject_cooldown"
+    : extended ? "extended_leader"
+      : emergingLeader ? "emerging_leader"
+        : "actionable";
+  const managementMa: CandidateResult["funnel"]["managementMa"] = oneMonthChange >= 20 || (isNumber(distancePct(last.close, ema["10"])) && Math.abs(distancePct(last.close, ema["10"])!) <= 3)
+    ? "EMA10" : stage2 ? "EMA20" : "EMA50";
+  const classification = bucket === "extended_leader" ? "Extended leader — wait for a fresh base or reset"
+    : bucket === "emerging_leader" ? "Emerging leader — transition setup, trigger required"
+      : topFamily.status === "qualified" ? "OHLCV trigger qualified — external checks pending"
     : topFamily.status === "watch" ? "Watchlist — structure valid, trigger pending"
       : "Manual evidence required before qualification";
-  const levels = pivotLevels(daily, last.close, atr14);
   if (!levels.supports.length) levels.supports.push(Math.min(...daily.slice(-20).map((bar) => bar.low)));
   if (!levels.resistances.length) levels.resistances.push(Math.max(...daily.slice(-20).map((bar) => bar.high)));
   const unavailable = [
@@ -847,18 +999,24 @@ export function analyzeCandidate(input: AnalysisInput): CandidateResult | Reject
     "Sector/industry membership and leadership breadth",
     "Verified filings, earnings calendar, corporate actions, insider transactions and news catalysts",
     "Beneficial-owner identity behind volume; IV is only a transparent abnormal-volume proxy",
+    "Exact modified Alpha formula, OutperformX dots/colors/H markers and a SmallMidcap 400 benchmark feed",
+    "Exchange-specific circuit-limit metadata; repeated gaps/circuits are evidence, never automatic entries",
   ];
   const reasons = [
+    `Technical acceptance is ${technicalPasses}/9; funnel bucket is ${bucket.replaceAll("_", " ")}. ${technicalPasses >= 8 ? "Eight or more tests passed, the stronger acceptance band." : "Seven tests is the minimum general acceptance band."}`,
     `${topFamily.name} is the strongest applicable family: ${topFamily.summary}`,
     `${dailyTrend} daily trend proxy, ${weeklyTrend} weekly trend proxy, ${stageProxy}; EMA50 is ${rising50 ? "rising" : newRising50 ? "newly rising" : "not rising"}.`,
     `DCR is ${round(dcr(last), 1)}%; 21-day U/D volume ratio is ${isNumber(ud) ? `${round(ud, 2)}x` : "unknown"}; latest volume is ${round(volume20, 2)}x its prior 20-session baseline.`,
     `Relative-strength line excess return is ${isNumber(rs20) ? `${round(rs20, 1)}pp over 20 sessions` : "unknown"} and ${isNumber(rs63) ? `${round(rs63, 1)}pp over 63 sessions` : "unknown"} versus Nifty 500. This is not an RS Rating.`,
+    `Transparent outperformance proxy: ${isNumber(outperformance21) ? `${round(outperformance21, 1)}pp over 21 sessions` : "unknown"} and ${isNumber(outperformance50) ? `${round(outperformance50, 1)}pp over 50 sessions` : "unknown"}; state ${outperformanceState}. It is not the protected OutperformX formula.`,
     `Standard GMMA proxy: ${gmmaState(closes)}. Proprietary cloud colors are not reconstructed.`,
   ];
   const risks = [
     ...(marketGate === false ? ["Nifty 500 proxy fails the stated long-regime gate; aggression should be reduced."] : []),
     ...(dailyTrend === "red" || weeklyTrend === "red" ? ["At least one trend timeframe is red under the transparent proxy."] : []),
     ...(pct(last.close, ema["50"] ?? last.close) > 10 ? ["Price is more than 10% above EMA50; extension and gap risk are elevated."] : []),
+    ...(extended ? ["The third-Bible extension gate is active; leadership evidence is preserved, but the stock belongs in Extended Leaders until it builds a fresh base."] : []),
+    ...(damageEvent ? ["Recent price-volume damage was detected; the stock belongs in Reject/Cooldown until a fresh structure forms."] : []),
     ...(dcr(last) < 60 ? ["Latest DCR is below 60%, showing a weaker close within the daily range."] : []),
     ...unavailable.slice(0, 3).map((item) => `Unknown: ${item}.`),
   ];
@@ -868,11 +1026,21 @@ export function analyzeCandidate(input: AnalysisInput): CandidateResult | Reject
     name: input.dailySeries.meta?.longName ?? input.dailySeries.meta?.shortName,
     strategy: input.strategy,
     readinessScore: topFamily.score,
-    rankTier: statusTier[topFamily.status],
+    rankTier: bucket === "actionable" ? statusTier[topFamily.status] : bucket === "extended_leader" ? Math.min(2, statusTier[topFamily.status]) : Math.min(1, statusTier[topFamily.status]),
     classification,
     topFamily,
     families,
     sharedChecks,
+    funnel: {
+      technicalPasses,
+      technicalTotal: technicalChecks.length,
+      bucket,
+      managementMa,
+      reason: bucket === "actionable" ? "Passed the general technical funnel without extension or damage."
+        : bucket === "extended_leader" ? "Leadership remains visible, but price is beyond the third-Bible extension bands."
+          : bucket === "emerging_leader" ? "EMA50 has newly turned up with improving structure; it is monitored separately from mature leaders."
+            : "Damage or acceptance failure requires cooldown and a fresh base.",
+    },
     asOf: new Date(last.time * 1000).toISOString(),
     price: round(last.close),
     changePct: round(pct(last.close, daily.at(-2)!.close)),
@@ -887,7 +1055,7 @@ export function analyzeCandidate(input: AnalysisInput): CandidateResult | Reject
       weeklyMacdHistogram: isNumber(computeMacd(weeklyCloses)) ? round(computeMacd(weeklyCloses)!, 2) : null,
       intradayMacdHistogram: isNumber(computeMacd(intradayCloses)) ? round(computeMacd(intradayCloses)!, 2) : null,
       adx14: isNumber(computeAdx(daily)) ? round(computeAdx(daily)!, 1) : null,
-      atrPct: round(100 * atr14 / last.close, 2),
+      atrPct: round(atrPct, 2),
       dcr: round(dcr(last), 1),
       upDownVolumeRatio21d: isNumber(ud) ? round(ud, 2) : null,
       volumeRatio20d: round(volume20, 2),
@@ -895,7 +1063,17 @@ export function analyzeCandidate(input: AnalysisInput): CandidateResult | Reject
       sessionVolumeRatio20d: isNumber(sessionVolumeRatio(intraday)) ? round(sessionVolumeRatio(intraday)!, 2) : null,
       relativeStrength20d: isNumber(rs20) ? round(rs20, 1) : null,
       relativeStrength63d: isNumber(rs63) ? round(rs63, 1) : null,
+      outperformance21d: isNumber(outperformance21) ? round(outperformance21, 1) : null,
+      outperformance50d: isNumber(outperformance50) ? round(outperformance50, 1) : null,
+      outperformanceProxyState: outperformanceState,
       averageTurnoverCrore20d: round(turnover, 1),
+      averageTurnoverCrore50d: round(turnover50, 1),
+      percentBelow52WeekHigh: round(percentBelow52WeekHigh, 1),
+      bollingerPctB: isNumber(ttm.percentB) ? round(ttm.percentB, 1) : null,
+      insideBarCount,
+      weeklyInsideBarCount,
+      demandGapCount63d,
+      damageEvent,
       distance10EmaPct: isNumber(distancePct(last.close, ema["10"])) ? round(distancePct(last.close, ema["10"])!, 2) : null,
       distance20EmaPct: isNumber(distancePct(last.close, ema["20"])) ? round(distancePct(last.close, ema["20"])!, 2) : null,
       distance50EmaPct: isNumber(distancePct(last.close, ema["50"])) ? round(distancePct(last.close, ema["50"])!, 2) : null,
@@ -925,12 +1103,14 @@ export function analyzeCandidate(input: AnalysisInput): CandidateResult | Reject
     evidence: [
       "Five-year daily and 60-day 15-minute Yahoo chart history; completed candles only",
       "Nifty 500 benchmark (^CRSLDX) for regime and RS-line calculations",
+      "Transparent 21/50-session benchmark excess-return proxy; this is intentionally not labeled as the protected OutperformX formula",
+      "Third-Bible nine-test funnel, turnover bands, 52-week leadership distance, extension/damage buckets and Buyer Urgency family",
       "All moving averages labeled DEMA in the source are implemented as Daily EMA, not double EMA",
       "DCR = (close − low) / (high − low) × 100",
       "U/D ratio = 21-session up-day volume / down-day volume",
       "Standard GMMA and standard Bollinger-inside-Keltner calculations are explicitly labeled proxies where proprietary definitions are unavailable",
     ],
     unavailable,
-    methodologyVersion: "4.0.0-bible",
+    methodologyVersion: "4.1.0-triple-bible",
   };
 }

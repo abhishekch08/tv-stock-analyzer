@@ -100,13 +100,17 @@ export async function POST(request: Request) {
 
     const candidates = outcomes
       .filter((item): item is CandidateResult => "readinessScore" in item)
-      .sort((a, b) => (b.rankTier - a.rankTier) || (b.readinessScore - a.readinessScore));
+      .sort((a, b) => (b.rankTier - a.rankTier)
+        || (b.funnel.technicalPasses - a.funnel.technicalPasses)
+        || (b.readinessScore - a.readinessScore)
+        || ((b.metrics.outperformance21d ?? -999) - (a.metrics.outperformance21d ?? -999))
+        || ((b.metrics.averageTurnoverCrore50d ?? 0) - (a.metrics.averageTurnoverCrore50d ?? 0)));
     const rejected = outcomes.filter((item): item is RejectedCandidate => "reason" in item);
 
     return NextResponse.json({
       candidates,
       rejected,
-      methodologyVersion: "4.0.0-bible",
+      methodologyVersion: "4.1.0-triple-bible",
       generatedAt: new Date().toISOString(),
       source: "Yahoo Finance chart history; NSE symbols; Nifty 500 (^CRSLDX) benchmark",
     }, {

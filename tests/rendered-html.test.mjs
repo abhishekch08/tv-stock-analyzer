@@ -16,9 +16,12 @@ test("server-renders the Bible-family stock analyzer", async () => {
   const html = await response.text();
   assert.match(html, /<title>SignalDesk/);
   assert.match(html, /One watchlist/);
-  assert.match(html, /Sixteen setup engines/);
+  assert.match(html, /Seventeen setup engines/);
+  assert.match(html, /0–10/);
+  assert.match(html, /Daily \+ weekly chart images/);
+  assert.match(html, /Nine-test funnel/);
   assert.match(html, /Validate against NSE/);
-  assert.match(html, /Classification before scoring/);
+  assert.match(html, /Acceptance, then classification/);
   assert.match(html, /No generic blended score/);
   assert.match(html, /Toggle light or dark mode/);
   assert.match(html, /No technical process can guarantee/);
@@ -47,7 +50,11 @@ test("keeps OCR private, analysis fail-closed, and unknowns explicit", async () 
   assert.match(analysis, /DCR = \(close − low\) \/ \(high − low\) × 100/);
   assert.match(analysis, /Position risk = allocation × stop distance/);
   assert.match(analyzeRoute, /\^CRSLDX/);
-  assert.match(analyzeRoute, /methodologyVersion: "4\.0\.0-bible"/);
+  assert.match(component, /slice\(0, 10\)/);
+  assert.match(component, /analysis activates after training/);
+  assert.match(analysis, /OutperformX\/Buyer Urgency KB/);
+  assert.match(analysis, /At least 7\/9 tests are required/);
+  assert.match(analyzeRoute, /methodologyVersion: "4\.1\.0-triple-bible"/);
   assert.match(validateRoute, /Official NSE equity master/);
   assert.match(layout, /signaldesk-theme/);
   assert.match(styles, /html\[data-theme="dark"\]/);

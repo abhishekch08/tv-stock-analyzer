@@ -57,11 +57,24 @@ test("complete data produces a bounded family-classified candidate", () => {
   assert.ok(result.readinessScore >= 0 && result.readinessScore <= 100);
   assert.ok(result.rankTier >= 1 && result.rankTier <= 3);
   assert.ok(result.families.length >= 10);
-  assert.equal(result.methodologyVersion, "4.0.0-bible");
+  assert.equal(result.methodologyVersion, "4.1.0-triple-bible");
+  assert.equal(result.funnel.technicalTotal, 9);
+  assert.ok(result.funnel.technicalPasses >= 7);
   assert.deepEqual(Object.keys(result.metrics.ema), ["5", "10", "20", "50", "100", "150", "200"]);
   assert.ok(result.topFamily.checks.every((rule) => ["pass", "fail", "unknown", "not_applicable"].includes(rule.status)));
   assert.ok(result.levels.positionRiskFormula.includes("allocation × stop distance"));
   assert.ok(!("scoreBreakdown" in result));
+});
+
+test("third-Bible funnel and Buyer Urgency remain auditable without cloning protected Alpha", () => {
+  const result = run("URGENCY", makeDaily(340), "swing");
+  assert.ok("readinessScore" in result, result.reason);
+  const urgency = result.families.find((family) => family.id === "buyer_urgency");
+  assert.ok(urgency);
+  assert.equal(result.sharedChecks.filter((rule) => rule.id.startsWith("funnel_")).length, 9);
+  assert.equal(urgency.checks.find((rule) => rule.id === "bu_exact_alpha").status, "unknown");
+  assert.match(result.metrics.outperformanceProxyState, /proxy|unknown/);
+  assert.ok(result.unavailable.some((item) => item.includes("Exact modified Alpha formula")));
 });
 
 test("setup-specific U/D thresholds are preserved instead of blended", () => {
